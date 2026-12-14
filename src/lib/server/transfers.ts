@@ -205,7 +205,7 @@ export async function respondTransfer(uid: string, transferId: string, accept: b
         others.push(d.data() as TransferDoc);
       }
     });
-    return { transfer: t, accepted: true, newOwner, others };
+    return { transfer: t, accepted: true, newOwner, others, rideId: (reservation.ride_id as string | undefined) || null };
   }).catch(async (e) => {
     // 予約が削除済みなら依頼も取り消し扱いにする
     if (e instanceof HttpError && e.status === 410) {
@@ -216,6 +216,16 @@ export async function respondTransfer(uid: string, transferId: string, accept: b
 
   const t = result.transfer;
   const [fromName, toName] = await Promise.all([getUserName(t.from_user_id), getUserName(t.to_user_id)]);
+
+  // 送迎のために確保した予約なら、送迎の担当者も新しい持ち主に切り替える
+  if (result.accepted && 'rideId' in result && result.rideId) {
+    const newOwnerName = result.newOwner === t.from_user_id ? fromName : toName;
+    await adminDb
+      .collection('ride_requests')
+      .doc(result.rideId)
+      .update({ assignee_uid: result.newOwner, assignee_name: newOwnerName })
+      .catch((e) => console.error('送迎担当者の更新エラー:', e));
+  }
   const rows: [string, string][] = [['車両', t.vehicle_name], ['日時', rangeOf(t)]];
   const replyNote = reply ? `返信:「${reply}」` : undefined;
   const kindLabel = t.type === 'request' ? '依頼' : '申し出';

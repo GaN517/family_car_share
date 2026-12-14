@@ -310,7 +310,9 @@ export default function DashboardPage() {
     };
   }, [currentUser, groupId, fetchTransfers, fetchRides]);
 
-  const openRideCount = rides.filter((r) => r.status === 'open' && new Date(r.pickup_at).getTime() > now).length;
+  const openRideCount = rides.filter(
+    (r) => r.status === 'open' && r.requester_uid !== currentUser?.uid && new Date(r.pickup_at).getTime() > now
+  ).length;
 
   const pendingIncomingCount = transfers.incoming.filter((t) => t.status === 'pending').length;
   const pendingTransferIds = useMemo(

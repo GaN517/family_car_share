@@ -3,6 +3,7 @@ import { formatJstDate, toJstHm, toJstYmd } from '@/lib/datetime';
 import { HttpError } from './auth';
 import { findConflicts, getGroupMembers, getGroupVehicle, loadVehicleReservations } from './reservations';
 import { notifyGroup, notifyUsers, openAppNoticeAction } from './line';
+import { cancelTransfersForReservations } from './transfers';
 import type { Notice, NoticeAction } from './line-cards';
 
 /**
@@ -132,6 +133,20 @@ async function loadRide(id: string) {
   const snap = await ridesCol().doc(id || '-').get();
   if (!snap.exists) throw new HttpError(404, '送迎依頼が見つかりません。');
   return { ref: snap.ref, ride: snap.data() as RideDoc };
+}
+
+/**
+ * 送迎のために確保した予約を削除します。
+ * 譲渡などで持ち主が変わった予約や、別の用途の予約は削除しません。
+ */
+async function releaseRideReservation(rideId: string, ride: RideDoc, batch: FirebaseFirestore.WriteBatch) {
+  if (!ride.reservation_id) return null;
+  const ref = adminDb.collection('reservations').doc(ride.reservation_id);
+  const snap = await ref.get();
+  const r = snap.data();
+  if (!snap.exists || r?.ride_id !== rideId || r?.user_id !== ride.assignee_uid) return null;
+  batch.delete(ref);
+  return ref.id;
 }
 
 async function profileName(uid: string) {
@@ -270,7 +285,7 @@ export async function unassignRide(params: { rideId: string; uid: string }): Pro
   if (ride.assignee_uid !== params.uid) throw new HttpError(403, '担当者本人のみ辞退できます。');
 
   const batch = adminDb.batch();
-  if (ride.reservation_id) batch.delete(adminDb.collection('reservations').doc(ride.reservation_id));
+  const releasedId = await releaseRideReservation(ref.id, ride, batch);
   batch.update(ref, {
     status: 'open',
     assignee_uid: null,
@@ -281,6 +296,7 @@ export async function unassignRide(params: { rideId: string; uid: string }): Pro
     assigned_at: null,
   });
   await batch.commit();
+  if (releasedId) await cancelTransfersForReservations([releasedId]);
 
   const prevName = ride.assignee_name;
   const view = serialize(ref.id, { ...ride, status: 'open', assignee_uid: null, assignee_name: '', vehicle_id: null, vehicle_name: '', reservation_id: null });
@@ -303,9 +319,10 @@ export async function cancelRide(params: { rideId: string; groupId: string; acto
   if (ride.status === 'cancelled') throw new HttpError(409, 'この送迎依頼はすでに取り消されています。');
 
   const batch = adminDb.batch();
-  if (ride.reservation_id) batch.delete(adminDb.collection('reservations').doc(ride.reservation_id));
+  const releasedId = await releaseRideReservation(ref.id, ride, batch);
   batch.update(ref, { status: 'cancelled', cancelled_at: FieldValue.serverTimestamp() });
   await batch.commit();
+  if (releasedId) await cancelTransfersForReservations([releasedId]);
 
   const view = serialize(ref.id, { ...ride, status: 'cancelled' });
   await broadcastRide(ride.group_id, view, rideNotice(view, { lead: `${params.actorName}さんが送迎依頼を取り消しました。` }), [params.uid]);

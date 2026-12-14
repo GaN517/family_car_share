@@ -130,11 +130,15 @@ export async function notifyAll(params: {
 }
 
 /** LINE グループメンバーの表示名（取得できなければ null） */
-export async function getLineGroupMemberName(lineGroupId: string, lineUserId: string): Promise<string | null> {
+export async function getLineGroupMemberName(
+  lineGroupId: string,
+  lineUserId: string,
+  kind: 'group' | 'room' = 'group'
+): Promise<string | null> {
   const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
   if (!token) return null;
   try {
-    const res = await fetch(`${LINE_API}/group/${lineGroupId}/member/${lineUserId}`, {
+    const res = await fetch(`${LINE_API}/${kind}/${lineGroupId}/member/${lineUserId}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return null;

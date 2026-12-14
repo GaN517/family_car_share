@@ -262,14 +262,15 @@ async function handleGroupEvent(event: any) {
     }
 
     // それ以外のコマンドは連携済みのグループのみ。家族の会話には反応しない
-    const isCommand = /^(送迎|ヘルプ|使い方|help)/i.test(text);
+    const isHelp = /^(ヘルプ|使い方|help)[?？!！。]?$/i.test(text);
+    const isCommand = isHelp || /^送迎/.test(text);
     if (!isCommand) return;
     const group = await findGroupByLineGroupId(lineGroupId);
     if (!group) {
       await replyNotice(replyToken, linkInstruction());
       return;
     }
-    if (/^(ヘルプ|使い方|help)/i.test(text)) {
+    if (isHelp) {
       await replyNotice(replyToken, GROUP_HELP, group);
       return;
     }
@@ -304,6 +305,18 @@ async function linkGroup(lineGroupId: string, inviteCode: string, replyToken: st
     return;
   }
   const groupDoc = snap.docs[0];
+  const current = groupDoc.data().line_group_id as string | undefined;
+  if (current === lineGroupId) {
+    await replyLine(replyToken, [textMessage('✅ このグループはすでに連携済みです。')]);
+    return;
+  }
+  if (current) {
+    // 招待コードを知っているだけで通知先を乗っ取られないよう、既存の連携は上書きしない
+    await replyLine(replyToken, [
+      textMessage('⚠️ この家族グループはすでに別の LINE グループと連携しています。\n切り替える場合は、アプリの「設定・管理」→「家族のグループ LINE」で連携を解除してから、もう一度送信してください。'),
+    ]);
+    return;
+  }
   // 同じ LINE グループが別のグループに連携されていれば解除（1 LINE グループ = 1 家族グループ）
   const others = await adminDb.collection('groups').where('line_group_id', '==', lineGroupId).get();
   await Promise.all(others.docs.filter((d) => d.id !== groupDoc.id).map((d) => d.ref.update({ line_group_id: FieldValue.delete() })));
@@ -347,7 +360,7 @@ function ridePickerNotice(): Notice {
 
 async function requesterOf(lineUserId: string | undefined, lineGroupId: string | undefined, group: GroupDoc, profile: any) {
   if (profile && profile.group_id === group.id) return { name: profile.name || 'メンバー', uid: profile.uid, line_user_id: lineUserId || null };
-  const name = lineUserId && lineGroupId ? await getLineGroupMemberName(lineGroupId, lineUserId) : null;
+  const name = lineUserId && lineGroupId ? await getLineGroupMemberName(lineGroupId, lineUserId, lineGroupId.startsWith('R') ? 'room' : 'group') : null;
   return { name: name || 'メンバー', uid: null, line_user_id: lineUserId || null };
 }
 
