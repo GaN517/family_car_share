@@ -36,7 +36,7 @@ export async function POST(request: NextRequest) {
 
 /**
  * 送迎依頼の操作 (PATCH)
- * body: { id, action: 'assign' | 'unassign' | 'cancel', vehicle_id?, duration_minutes? }
+ * body: { id, action: 'assign' | 'unassign' | 'cancel', vehicle_id? }（assign で vehicle_id 省略時は空いている車を自動選択）
  */
 export async function PATCH(request: NextRequest) {
   try {
@@ -51,8 +51,7 @@ export async function PATCH(request: NextRequest) {
             rideId: id,
             uid: ctx.uid,
             groupId: ctx.groupId,
-            vehicleId: body.vehicle_id || null,
-            durationMinutes: Number(body.duration_minutes) || 60,
+            vehicleId: body.vehicle_id || undefined,
           }),
         });
       case 'unassign':

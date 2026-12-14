@@ -65,7 +65,10 @@ export default function NextUp({ reservations, vehicles, currentUserId, now, onJ
         <AnimatePresence mode="popLayout" initial={false}>
           {ongoing.length === 0 ? (
             <motion.span key="free" {...swap} className="inline-flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_4px_rgba(16,185,129,0.15)]" />
+              {/* 輪を box-shadow で描くと iOS Safari で filter のアニメーション中に切り取られるため、要素内に描く */}
+              <span className="relative flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-full bg-emerald-500/15">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              </span>
               いまは空いています
             </motion.span>
           ) : (

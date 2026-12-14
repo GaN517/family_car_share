@@ -92,7 +92,11 @@ const rideRows = (r: RideView): [string, string][] => {
   if (r.pickup_place) rows.push(['迎え先', r.pickup_place]);
   if (r.destination) rows.push(['行き先', r.destination]);
   if (r.assignee_name) rows.push(['担当', `${r.assignee_name}さん`]);
-  if (r.vehicle_name) rows.push(['車両', r.vehicle_name]);
+  if (r.note) rows.push(['場所・メモ', r.note]);
+  if (r.vehicle_name) {
+    const { start, end } = rideReserveRange(new Date(r.pickup_at));
+    rows.push(['車両', `${r.vehicle_name}（${toJstHm(start)}〜${toJstHm(end)} 予約済み）`]);
+  }
   return rows;
 };
 
@@ -112,7 +116,6 @@ export function rideNotice(r: RideView, overrides: Partial<Notice> = {}): Notice
     title: r.status === 'assigned' ? '送迎の担当が決まりました' : r.status === 'cancelled' ? '送迎依頼が取り消されました' : '送迎の依頼',
     accent: r.status === 'assigned' ? 'green' : r.status === 'cancelled' ? 'gray' : 'teal',
     rows: rideRows(r),
-    note: r.note ? `「${r.note}」` : undefined,
     actions: r.status === 'cancelled' ? [] : actions,
     ...overrides,
   };
@@ -198,17 +201,32 @@ export async function createRide(input: {
   return view;
 }
 
+/** 送迎のために確保する時間（送迎時刻の前後30分） */
+export const RIDE_RESERVE_MARGIN_MS = 30 * 60 * 1000;
+export const rideReserveRange = (pickupAt: Date) => ({
+  start: new Date(pickupAt.getTime() - RIDE_RESERVE_MARGIN_MS),
+  end: new Date(pickupAt.getTime() + RIDE_RESERVE_MARGIN_MS),
+});
+
+/** グループの車両（登録順） */
+async function listGroupVehicles(groupId: string) {
+  const snap = await adminDb.collection('vehicles').where('group_id', '==', groupId).get();
+  return snap.docs
+    .map((d) => ({ id: d.id, name: (d.data().name as string) || '車両', created: d.data().created_at?.toMillis?.() || 0 }))
+    .sort((a, b) => a.created - b.created);
+}
+
 /**
  * 送迎を引き受けます（アサイン登録）。
- * vehicleId を指定すると、その車両を送迎時刻から durationMinutes 分だけ予約します。
+ * 担当が決まった時点で、送迎時刻の前後30分を担当者の名義で自動的に予約します。
+ * vehicleId を省略すると、登録順で最初に空いている車両を選びます（空きがなければ予約なしで担当のみ登録）。
  */
 export async function assignRide(params: {
   rideId: string;
   uid: string;
   groupId: string;
   vehicleId?: string | null;
-  durationMinutes?: number;
-}): Promise<RideView> {
+}): Promise<RideView & { reserve_note?: string }> {
   const { ref, ride } = await loadRide(params.rideId);
   if (ride.group_id !== params.groupId) throw new HttpError(403, '別のグループの送迎依頼です。');
   if (ride.status === 'cancelled') throw new HttpError(409, 'この送迎依頼は取り消されています。');
@@ -217,29 +235,33 @@ export async function assignRide(params: {
   }
 
   const name = await profileName(params.uid);
+  const range = rideReserveRange(ride.pickup_at.toDate());
 
-  // 車両の確保（任意）
+  // 車両の自動確保
   let vehicle: { id: string; name: string } | null = null;
-  let reservationRef: FirebaseFirestore.DocumentReference | null = null;
-  let range: { start: Date; end: Date } | null = null;
+  let reserveNote = '';
   if (params.vehicleId) {
-    vehicle = await getGroupVehicle(params.vehicleId, params.groupId);
-    const minutes = Math.min(Math.max(Math.round(params.durationMinutes || 60), 15), 24 * 60);
-    // 迎えに行く移動時間を見込み、送迎時刻の30分前から確保
-    const start = new Date(ride.pickup_at.toMillis() - 30 * 60 * 1000);
-    range = { start, end: new Date(start.getTime() + minutes * 60 * 1000) };
-    const existing = await loadVehicleReservations(vehicle.id);
-    if (findConflicts(existing, [range]).length > 0) {
-      throw new HttpError(409, `${vehicle.name}はその時間帯にすでに予約が入っています。別の車両を選ぶか、車両なしで引き受けてください。`);
+    const chosen = await getGroupVehicle(params.vehicleId, params.groupId);
+    if (findConflicts(await loadVehicleReservations(chosen.id), [range]).length > 0) {
+      throw new HttpError(409, `${chosen.name}はその時間帯にすでに予約が入っています。別の車両を選んでください。`);
     }
-    reservationRef = adminDb.collection('reservations').doc();
+    vehicle = chosen;
+  } else {
+    for (const v of await listGroupVehicles(params.groupId)) {
+      if (findConflicts(await loadVehicleReservations(v.id), [range]).length === 0) {
+        vehicle = { id: v.id, name: v.name };
+        break;
+      }
+    }
+    if (!vehicle) reserveNote = 'その時間に空いている車がないため、車の予約は確保していません。';
   }
+  const reservationRef = vehicle ? adminDb.collection('reservations').doc() : null;
 
   await adminDb.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     const current = snap.data() as RideDoc;
     if (current.status !== 'open') throw new HttpError(409, 'ほかのメンバーが先に引き受けました。');
-    if (reservationRef && vehicle && range) {
+    if (reservationRef && vehicle) {
       tx.set(reservationRef, {
         vehicle_id: vehicle.id,
         user_id: params.uid,
@@ -274,8 +296,17 @@ export async function assignRide(params: {
     vehicle_name: vehicle?.name || '',
     reservation_id: reservationRef?.id || null,
   });
-  await broadcastRide(params.groupId, view, rideNotice(view, { lead: `${name}さんが送迎を引き受けました。` }), [params.uid]);
-  return view;
+  await broadcastRide(
+    params.groupId,
+    view,
+    rideNotice(view, {
+      lead: vehicle
+        ? `${name}さんが送迎を引き受けました。${vehicle.name}を送迎時刻の前後30分で予約しました。`
+        : `${name}さんが送迎を引き受けました。${reserveNote}`,
+    }),
+    [params.uid]
+  );
+  return { ...view, reserve_note: reserveNote || undefined };
 }
 
 /** 担当を辞退して、依頼を「募集中」に戻します（担当者のみ） */
@@ -355,11 +386,13 @@ export function parseRideText(text: string, now = new Date()): { pickupAt: Date;
     .replace(/[０-９：／]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/^\s*送迎(依頼)?(お願い(します)?)?\s*/, '')
     .trim();
+  // 日時は文中のどこに書いてもよい（例:「送迎 駅まで 15:00」「送迎 12/20 15時 駅」）
   const m = body.match(
-    /^(?:(今日|明日|あした|あさって)|(\d{1,2})\s*[\/月]\s*(\d{1,2})\s*日?)?\s*(?:\([^)]*\)|（[^）]*）)?\s*(\d{1,2})\s*(?::|時)\s*(\d{1,2}|半)?\s*分?\s*([\s\S]*)$/
+    /(?:(今日|明日|あした|あさって)|(\d{1,2})\s*[\/月]\s*(\d{1,2})\s*日?)?\s*(?:\([^)]*\)|（[^）]*）)?\s*(\d{1,2})\s*(?::|時)\s*(\d{1,2}|半)?\s*分?/
   );
-  if (!m) return null;
-  const [, rel, mon, day, hh, mm, rest] = m;
+  if (!m || m.index === undefined) return null;
+  const [matched, rel, mon, day, hh, mm] = m;
+  const rest = `${body.slice(0, m.index)} ${body.slice(m.index + matched.length)}`;
   const hour = Number(hh);
   const minute = mm === '半' ? 30 : Number(mm || 0);
   if (hour > 23 || minute > 59) return null;
@@ -384,5 +417,5 @@ export function parseRideText(text: string, now = new Date()): { pickupAt: Date;
     pickupAt = at(today);
     if (pickupAt.getTime() < now.getTime()) pickupAt = at(addDays(1));
   }
-  return { pickupAt, note: (rest || '').replace(/^[\s、,。]+/, '').trim() };
+  return { pickupAt, note: rest.replace(/\s+/g, ' ').replace(/^[\s、,。]+|[\s、,。]+$/g, '').trim() };
 }
