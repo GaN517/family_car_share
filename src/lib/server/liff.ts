@@ -16,20 +16,24 @@ export const getLiffId = () => process.env.NEXT_PUBLIC_LIFF_ID || '';
 export const isLiffConfigured = () => !!getLiffId();
 
 /** グループ ID を改ざんできないよう署名したトークン（LIFF の URL に付ける） */
-const sign = (value: string) =>
-  crypto
-    .createHmac('sha256', process.env.LINE_CHANNEL_SECRET || 'fcs-liff')
-    .update(`liff-group:${value}`)
-    .digest('base64url')
-    .slice(0, 22);
+// 署名鍵はチャネルシークレット。未設定のときは署名付きトークンを発行・受け付けない（固定鍵だと偽造できるため）
+const sign = (value: string): string | null => {
+  const secret = process.env.LINE_CHANNEL_SECRET;
+  if (!secret) return null;
+  return crypto.createHmac('sha256', secret).update(`liff-group:${value}`).digest('base64url').slice(0, 22);
+};
 
-export const signGroupToken = (groupId: string) => `${groupId}.${sign(groupId)}`;
+export const signGroupToken = (groupId: string): string | null => {
+  const sig = sign(groupId);
+  return sig ? `${groupId}.${sig}` : null;
+};
 
 export function verifyGroupToken(token: string | null | undefined): string | null {
   if (!token) return null;
   const [groupId, sig] = token.split('.');
   if (!groupId || !sig) return null;
   const expected = sign(groupId);
+  if (!expected) return null;
   return sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected)) ? groupId : null;
 }
 
@@ -37,7 +41,8 @@ export function verifyGroupToken(token: string | null | undefined): string | nul
 export function rideFormUrl(groupId?: string): string {
   const liffId = getLiffId();
   if (!liffId) return '';
-  return `https://liff.line.me/${liffId}${groupId ? `?g=${encodeURIComponent(signGroupToken(groupId))}` : ''}`;
+  const token = groupId ? signGroupToken(groupId) : null;
+  return `https://liff.line.me/${liffId}${token ? `?g=${encodeURIComponent(token)}` : ''}`;
 }
 
 /** LIFF から送られた ID トークンを LINE のサーバーで検証し、LINE ユーザー ID と表示名を返します */
@@ -60,17 +65,22 @@ export async function verifyLiffIdToken(idToken: string): Promise<{ lineUserId: 
 /**
  * LINE ユーザーが参加している家族グループを探します（アカウント未連携の家族向け）。
  * 連携済みの LINE グループに、そのユーザーがメンバーとして参加しているかを LINE に問い合わせます。
+ * 複数の家族グループに参加している場合は、どちらか判断できないためエラーにします。
  */
 export async function findGroupByLineMember(lineUserId: string): Promise<string | null> {
   const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
   if (!token) return null;
   const snap = await adminDb.collection('groups').where('line_group_id', '!=', null).limit(50).get();
+  const found: string[] = [];
   for (const doc of snap.docs) {
     const lineGroupId = doc.data().line_group_id as string;
     const res = await fetch(`https://api.line.me/v2/bot/group/${lineGroupId}/member/${lineUserId}`, {
       headers: { Authorization: `Bearer ${token}` },
     }).catch(() => null);
-    if (res?.ok) return doc.id;
+    if (res?.ok) found.push(doc.id);
   }
-  return null;
+  if (found.length > 1) {
+    throw new HttpError(409, '複数の家族グループに参加しているため、依頼先を決められません。依頼したいグループ LINE の「送迎」カードから開いてください。');
+  }
+  return found[0] || null;
 }

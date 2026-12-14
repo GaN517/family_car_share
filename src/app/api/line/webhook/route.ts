@@ -96,7 +96,11 @@ async function handleText(lineUserId: string, replyToken: string, text: string) 
 
   // アプリ未連携の家族でも、連携済みの家族グループ LINE のメンバーなら送迎は使える（リッチメニューの「送迎一覧」など）
   if (!profile && /^送迎/.test(text)) {
-    const groupId = await findGroupByLineMember(lineUserId);
+    const groupId = await findGroupByLineMember(lineUserId).catch(async (e) => {
+      if (e instanceof HttpError) await replyLine(replyToken, [textMessage(`⚠️ ${e.message}`)]);
+      return e instanceof HttpError ? 'error' : null;
+    });
+    if (groupId === 'error') return;
     if (groupId) {
       const group = { id: groupId, ...((await adminDb.collection('groups').doc(groupId).get()).data() || {}) };
       await handleRideCommand({ text, replyToken, group, lineUserId, inGroup: false, profile: null });
@@ -362,14 +366,36 @@ async function linkGroup(lineGroupId: string, inviteCode: string, replyToken: st
   );
 }
 
+/** 「明日 駅」「12/20 塾」から日にち（YYYY-MM-DD）と残りの場所を分けます（時刻がない場合用） */
+function splitDayWord(text: string): { place: string; ymd?: string } {
+  const normalized = text.replace(/[０-９／]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+  const m = normalized.match(/(今日|明日|あした|あさって)|(\d{1,2})\s*[\/月]\s*(\d{1,2})\s*日?/);
+  if (!m || m.index === undefined) return { place: text };
+  const today = toJstYmd(new Date());
+  const pad = (n: number) => String(n).padStart(2, '0');
+  let ymd: string;
+  if (m[1]) {
+    const days = m[1] === '今日' ? 0 : m[1] === 'あさって' ? 2 : 1;
+    ymd = toJstYmd(new Date(Date.now() + days * 86400000));
+  } else {
+    const y = Number(today.slice(0, 4));
+    ymd = `${y}-${pad(Number(m[2]))}-${pad(Number(m[3]))}`;
+    if (ymd < today) ymd = `${y + 1}-${pad(Number(m[2]))}-${pad(Number(m[3]))}`;
+  }
+  const place = `${normalized.slice(0, m.index)} ${normalized.slice(m.index + m[0].length)}`.replace(/\s+/g, ' ').trim();
+  return { place, ymd };
+}
+
 /** 日時を選んで送迎を依頼するカード（place を渡すと、選んだ日時にその場所・メモを付けて依頼） */
-function ridePickerNotice(place = '', groupId?: string): Notice {
+function ridePickerNotice(place = '', groupId?: string, initialYmd?: string): Notice {
   const formUrl = rideFormUrl(groupId);
   // postback の data は 300 文字まで（URL エンコード後）のため、場所・メモは 25 文字に制限
   const memo = place.slice(0, 25);
   const now = new Date();
   const next = new Date(Math.ceil(now.getTime() / 3600000) * 3600000);
   const fmt = (d: Date) => `${toJstYmd(d)}T${toJstHm(d)}`;
+  // 「送迎 明日 駅」のように日にちだけ書かれていれば、その日の 9:00（今日なら次の正時）を初期値にする
+  const initial = initialYmd && initialYmd > toJstYmd(now) ? `${initialYmd}T09:00` : fmt(next);
   return {
     emoji: '🙋',
     title: '送迎を依頼する',
@@ -392,7 +418,7 @@ function ridePickerNotice(place = '', groupId?: string): Notice {
       {
         label: '日時を選んで依頼',
         data: `action=ride_new${memo ? `&note=${encodeURIComponent(memo)}` : ''}`,
-        datetime: { initial: fmt(next), min: fmt(now), max: fmt(new Date(now.getTime() + 180 * 86400000)) },
+        datetime: { initial, min: fmt(now), max: fmt(new Date(now.getTime() + 180 * 86400000)) },
         primary: !formUrl || !!memo,
       },
     ],
@@ -437,8 +463,11 @@ async function handleRideCommand(p: {
     // 「送迎」だけ、または「送迎 駅まで」のように空白で区切った場所付きのときだけ案内する
     const isBareCommand = /^送迎(を?依頼)?(お願い(します)?)?[!！。]?$/.test(text);
     const placeMatch = text.match(/^送迎(?:を?依頼)?(?:お願い(?:します)?)?[\s　]+(.+)$/);
-    if (p.inGroup && !isBareCommand && !placeMatch) return;
-    await replyLine(replyToken, renderNotice(ridePickerNotice(placeMatch?.[1].trim() || '', group.id), style));
+    // 「送迎 ありがとう」「送迎 してくれる？」のような会話は場所とみなさない
+    const looksLikeChat = !!placeMatch && (/[?？]$/.test(text) || /ありがと|了解|りょ|よろしく|おつかれ|お疲れ|ごめん|すみません/.test(placeMatch[1]) || placeMatch[1].length > 30);
+    if (p.inGroup && !isBareCommand && (!placeMatch || looksLikeChat)) return;
+    const { place, ymd } = splitDayWord(looksLikeChat ? '' : placeMatch?.[1].trim() || '');
+    await replyLine(replyToken, renderNotice(ridePickerNotice(place, group.id, ymd), style));
     return;
   }
   await createRideFromLine({ ...p, pickupAt: parsed.pickupAt, note: parsed.note });
