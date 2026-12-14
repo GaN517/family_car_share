@@ -60,7 +60,7 @@ export async function getGroupVehicle(vehicleId: string, groupId: string) {
 }
 
 /** グループメンバーのプロフィール一覧 */
-export async function getGroupMembers(groupId: string) {
+export async function getGroupMembers(groupId: string): Promise<({ uid: string } & Record<string, any>)[]> {
   const snap = await adminDb.collection('profiles').where('group_id', '==', groupId).get();
   return snap.docs.map((doc) => ({ uid: doc.id, ...(doc.data() as Record<string, any>) }));
 }

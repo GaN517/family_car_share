@@ -426,7 +426,7 @@ export default function ReservationModal({
             >
               <Check className="h-10 w-10" strokeWidth={3} />
             </motion.div>
-            <div className="text-[20px] font-extrabold text-ink">
+            <div className="text-[20px] font-bold text-ink">
               {success.count > 1 ? `${success.count}件の予約が完了` : '予約が完了しました'}
             </div>
 
@@ -499,7 +499,7 @@ export default function ReservationModal({
               ).map((row) => (
                 <div key={row.key}>
                   <div className="mb-1.5 flex items-center gap-2">
-                    <span className="text-[12px] font-bold text-slate-500">{row.label}</span>
+                    <span className="text-[12px] font-semibold text-slate-500">{row.label}</span>
                     <AnimatePresence>
                       {row.key === 'end' && endDayOffset > 0 && (
                         <motion.span
@@ -507,7 +507,7 @@ export default function ReservationModal({
                           initial={{ opacity: 0, scale: 0.6 }}
                           animate={{ opacity: 1, scale: 1 }}
                           exit={{ opacity: 0, scale: 0.6 }}
-                          className="rounded-full bg-violet-500/12 px-2 py-0.5 text-[11px] font-extrabold text-violet-700"
+                          className="rounded-full bg-violet-500/12 px-2 py-0.5 text-[12px] font-semibold text-violet-700"
                         >
                           {endDayOffset === 1 ? '翌日' : `${endDayOffset}日後`}
                         </motion.span>
@@ -533,7 +533,7 @@ export default function ReservationModal({
                       step="900"
                       value={row.hm}
                       onChange={(e) => row.onHm(e.target.value)}
-                      className="glass-input px-2.5 text-[16px] font-extrabold tabular-nums tracking-tight"
+                      className="glass-input px-2.5 text-[16px] font-bold tabular-nums tracking-tight"
                     />
                   </div>
                 </div>
@@ -545,7 +545,7 @@ export default function ReservationModal({
                     type="button"
                     whileTap={{ scale: 0.9 }}
                     onClick={() => setDuration(h)}
-                    className={`flex-shrink-0 rounded-full px-3.5 py-1.5 text-[13px] font-bold border transition-colors ${
+                    className={`flex-shrink-0 rounded-full px-3.5 py-1.5 text-[13px] font-semibold border transition-colors ${
                       durationMinutes === h * 60 ? 'border-transparent bg-accent text-white' : 'border-slate-900/8 bg-white/70 text-slate-600'
                     }`}
                   >
@@ -558,7 +558,7 @@ export default function ReservationModal({
               <div className="min-h-[28px]" data-testid="availability">
                 <AnimatePresence mode="wait" initial={false}>
                   {checking ? (
-                    <motion.div key="checking" {...badgeMotion} className="inline-flex items-center gap-1.5 text-[13px] font-bold text-slate-400">
+                    <motion.div key="checking" {...badgeMotion} className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-slate-500">
                       <Loader2 className="h-4 w-4 animate-spin" />
                       確認中
                     </motion.div>
@@ -581,7 +581,7 @@ export default function ReservationModal({
                         key="conflict"
                         {...badgeMotion}
                         data-testid="availability-conflict"
-                        className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/10 px-3 py-1.5 text-[13px] font-bold text-rose-600"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/10 px-3 py-1.5 text-[13px] font-semibold text-rose-600"
                       >
                         <AlertCircle className="h-4 w-4" />
                         {timeRange && timeRange.start >= timeRange.end ? '終了は開始より後にしてください' : 'この時間は予約済みです'}
@@ -592,7 +592,7 @@ export default function ReservationModal({
                       key="ok"
                       {...badgeMotion}
                       data-testid="availability-ok"
-                      className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1.5 text-[13px] font-bold text-emerald-600"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1.5 text-[13px] font-semibold text-emerald-600"
                     >
                       <CheckCircle2 className="h-4 w-4" />
                       {isRecurring ? `全${occurrenceCount}回 空いています` : '空いています'}
@@ -618,7 +618,7 @@ export default function ReservationModal({
                       key={opt.value}
                       type="button"
                       onClick={() => setRepeat(opt.value)}
-                      className="relative flex-1 rounded-full py-2 text-[13px] font-bold"
+                      className="relative flex-1 rounded-full py-2 text-[13px] font-semibold"
                     >
                       {repeat === opt.value && (
                         <motion.span layoutId="repeat-pill" className="absolute inset-0 rounded-full bg-ink" transition={{ type: 'spring', stiffness: 500, damping: 36 }} />
@@ -648,7 +648,7 @@ export default function ReservationModal({
                                   whileTap={{ scale: 0.85 }}
                                   animate={{ scale: on ? 1.05 : 1 }}
                                   onClick={() => toggleWeekday(w)}
-                                  className={`h-10 w-10 rounded-full text-[13px] font-bold border transition-colors ${
+                                  className={`h-10 w-10 rounded-full text-[13px] font-semibold border transition-colors ${
                                     on
                                       ? 'border-transparent bg-accent text-white'
                                       : `border-slate-900/8 bg-white/70 ${w === 0 ? 'text-rose-500' : w === 6 ? 'text-sky-600' : 'text-slate-600'}`
@@ -767,7 +767,7 @@ export default function ReservationModal({
                   exit={{ opacity: 0, y: 10 }}
                   className="space-y-2 rounded-[22px] border border-rose-200/70 bg-rose-50/70 p-3"
                 >
-                  <p className="text-[13px] font-bold text-rose-700">削除する範囲</p>
+                  <p className="text-[13px] font-semibold text-rose-700">削除する範囲</p>
                   {(
                     [
                       ['single', 'この予約のみ'],

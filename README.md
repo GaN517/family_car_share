@@ -17,6 +17,14 @@
   - 新規予約の通知、予約リマインド（前日夜 + 開始1〜2時間前）、譲渡依頼の通知
   - LINE のボタンから譲渡の承諾・お断りの手続きが可能、譲渡完了も通知
   - トークで「予約」→今後の予約一覧、「譲渡」→回答待ちの依頼一覧
+- **送迎依頼モード（v1.3.0）**
+  - 家族のグループ LINE で「送迎 12/20 15:00 駅まで」「送迎 明日 7時半 学校」と送るか、「送迎」と送って日時選択ボタンから依頼
+  - グループにカードが届き、アプリのアカウントを持つ家族（個人の LINE 連携済み）が「引き受ける」で担当登録
+  - アプリのヘッダーの送迎ボタンからも依頼・引き受け・辞退・取り消しが可能。引き受け時に車両を選ぶと、送迎時刻の30分前から予約を確保
+- **家族のグループ LINE 連携（v1.3.0）**: 予約の追加・変更・取消、リマインド、譲渡、送迎の通知をグループにも送信（種類ごとにオン・オフ可）
+- **カード形式の LINE 通知（v1.3.0）**: すべての通知を Flex Message のカードで送信。個人・グループそれぞれでテキスト形式に切り替え可能
+- **今後の一覧（v1.3.0）**: 先の予約まで日付ごとに一覧表示（すべて / 自分 / 車両別）
+- **バージョンとリリースノート**: ヘッダーと設定画面にバージョンを表示し、更新後の初回表示で新着を自動表示
 - **パスワードのリセット**（ログイン画面の「パスワードをお忘れの方」/ 設定画面から再設定メール送信）
 - iCal (.ics) カレンダー購読・同乗者への招待メール（いずれも Asia/Tokyo で出力）
 
@@ -39,7 +47,22 @@
 1. [LINE Developers](https://developers.line.biz/) で Messaging API チャネルを作成し、チャネルシークレットとチャネルアクセストークン（長期）を発行して環境変数に設定します。
 2. Webhook URL に `https://<アプリのドメイン>/api/line/webhook` を設定し、「Webhook の利用」をオンにします。
 3. LINE Official Account Manager の応答設定で「応答メッセージ」をオフにします（Webhook の返信と重複しないように）。
-4. 各ユーザーはアプリの「設定・管理」→「LINE 連携」で連携コードを発行し、公式アカウントのトークでその6桁のコードを送信すると連携されます。
+4. LINE Official Account Manager の「アカウント設定」で「グループトーク・複数人トークへの参加を許可する」をオンにします（家族のグループ LINE で使うため）。
+5. 各ユーザーはアプリの「設定・管理」→「LINE 連携（個人）」で連携コードを発行し、公式アカウントのトークでその6桁のコードを送信すると連携されます。
+6. 家族の LINE グループに公式アカウントを招待し、「設定・管理」→「家族のグループ LINE」に表示される「連携 ABC123」（グループの招待コード）をグループに送信するとグループ連携が完了します。
+
+### グループ LINE で使えるコマンド
+
+| 送信する文 | 動作 |
+| --- | --- |
+| `送迎 12/20 15:00 駅まで` / `送迎 明日 7時半` / `送迎 18:30` | 送迎を依頼（日付省略時は今日、過ぎていれば明日） |
+| `送迎` | 日時選択ボタン付きのカードを返信 |
+| `送迎一覧` | 募集中・担当決定済みの送迎をカルーセルで表示 |
+| `ヘルプ` | 使い方を表示 |
+
+家族の普段の会話には反応しません。「引き受ける」「承諾する」などのボタンは、個人の LINE 連携をしたメンバーだけが操作できます。
+
+公式アカウントのプロフィール画像には `public/line-official-icon.png`（640×640、円形に切り抜かれても収まるデザイン）を使用できます。
 
 > 無料のコミュニケーションプランはプッシュメッセージ数に月間上限があります。通知が多い場合は各ユーザーが設定画面で通知の種類をオフにできます。
 
@@ -59,13 +82,17 @@ Firebase Authentication の `sendPasswordResetEmail` を使用します。メー
 | `reservations` | 予約。繰り返し予約は各回を個別ドキュメントとして保存し `series_id` で紐付け |
 | `transfer_requests` | 譲渡依頼（`type`: request / offer、`status`: pending / accepted / declined / cancelled） |
 | `line_link_codes` | LINE 連携用の一時コード（15分で失効） |
-| `profiles` | `line_user_id`、`line_notifications`（通知設定）を追加 |
+| `ride_requests` | 送迎依頼（`status`: open / assigned / cancelled、担当者・確保した予約 ID） |
+| `groups` | `line_group_id`（連携した LINE グループ）、`line_group_notifications`、`line_message_style` を追加 |
+| `profiles` | `line_user_id`、`line_notifications`（通知設定）、`line_message_style`（card / text）を追加 |
 
-`transfer_requests` と `line_link_codes` はサーバー（Admin SDK）経由でのみ読み書きするため、クライアント向けのセキュリティルールでは許可不要です。
+`transfer_requests`・`line_link_codes`・`ride_requests` はサーバー（Admin SDK）経由でのみ読み書きするため、クライアント向けのセキュリティルールでは許可不要です。
 
 ## リリースノートの LINE 配信
 
-`src/lib/release-notes.ts` の `LATEST_RELEASE` を更新して本番デプロイすると、Vercel のデプロイ完了 (GitHub の `deployment_status`) をきっかけに `.github/workflows/line-release-notes.yml` が `/api/line/release-notes` を呼び出し、LINE 連携済みの全ユーザーへ配信します。
+`src/lib/release-notes.ts` の `RELEASE_NOTES` の先頭に新しいリリースを追加し（`package.json` の `version` もそろえる）、本番デプロイすると、Vercel のデプロイ完了 (GitHub の `deployment_status`) をきっかけに `.github/workflows/line-release-notes.yml` が `/api/line/release-notes` を呼び出し、LINE 連携済みの全ユーザーと連携済みの家族のグループ LINE へ配信します。
+
+バージョンはセマンティックバージョニングで付番します（機能追加 = マイナー、不具合修正 = パッチ）。
 
 - 同じ `version` は Firestore の `release_broadcasts/{version}` で排他し、二重配信しません
 - `POST /api/line/release-notes?dry_run=1` で宛先数と本文だけを確認できます（`Authorization: Bearer <CRON_SECRET>`）

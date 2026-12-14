@@ -28,8 +28,15 @@ export async function POST(request: NextRequest) {
 
   try {
     const profiles = await adminDb.collection('profiles').get();
+    const groups = await adminDb.collection('groups').get();
+    // LINE 連携済みのユーザーと、連携済みの家族のグループ LINE
     const recipients = [
-      ...new Set(profiles.docs.map((d) => d.data().line_user_id as string | undefined).filter((id): id is string => !!id)),
+      ...new Set(
+        [
+          ...profiles.docs.map((d) => d.data().line_user_id as string | undefined),
+          ...groups.docs.map((d) => d.data().line_group_id as string | undefined),
+        ].filter((id): id is string => !!id)
+      ),
     ];
 
     if (dryRun) {

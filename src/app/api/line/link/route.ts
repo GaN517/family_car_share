@@ -2,7 +2,8 @@ import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb, FieldValue, Timestamp } from '@/lib/firebase-admin';
 import { errorResponse, HttpError, requireUser } from '@/lib/server/auth';
-import { isLineConfigured } from '@/lib/server/line';
+import { isLineConfigured, NOTIFICATION_KINDS } from '@/lib/server/line';
+import { normalizeStyle } from '@/lib/server/line-cards';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,11 +25,8 @@ export async function GET(request: NextRequest) {
       data: {
         ...lineInfo(),
         linked: !!profile.line_user_id,
-        notifications: {
-          new_reservation: profile.line_notifications?.new_reservation !== false,
-          reminder: profile.line_notifications?.reminder !== false,
-          transfer: profile.line_notifications?.transfer !== false,
-        },
+        message_style: normalizeStyle(profile.line_message_style),
+        notifications: Object.fromEntries(NOTIFICATION_KINDS.map((k) => [k, profile.line_notifications?.[k] !== false])),
       },
     });
   } catch (error) {
@@ -73,16 +71,17 @@ export async function POST(request: NextRequest) {
   }
 }
 
-/** 通知設定の更新 (PATCH) body: { notifications: { new_reservation?, reminder?, transfer? } } */
+/** 通知設定の更新 (PATCH) body: { notifications?: { new_reservation?, reminder?, transfer?, ride? }, message_style?: 'card' | 'text' } */
 export async function PATCH(request: NextRequest) {
   try {
     const { uid } = await requireUser(request);
     const body = await request.json().catch(() => ({}));
     const input = body?.notifications || {};
-    const update: Record<string, boolean> = {};
-    for (const key of ['new_reservation', 'reminder', 'transfer']) {
+    const update: Record<string, boolean | string> = {};
+    for (const key of NOTIFICATION_KINDS) {
       if (typeof input[key] === 'boolean') update[`line_notifications.${key}`] = input[key];
     }
+    if (body?.message_style === 'card' || body?.message_style === 'text') update.line_message_style = body.message_style;
     if (Object.keys(update).length === 0) throw new HttpError(400, '更新する設定がありません。');
     await adminDb.collection('profiles').doc(uid).update(update);
     return NextResponse.json({ success: true });

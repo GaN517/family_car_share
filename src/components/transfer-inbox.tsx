@@ -78,7 +78,7 @@ export default function TransferInbox({ isOpen, onClose, incoming, outgoing, onC
             <span className={`relative inline-flex items-center gap-1.5 ${tab === k ? 'text-ink' : 'text-slate-500'}`}>
               {k === 'incoming' ? '受け取った' : '送った'}
               {k === 'incoming' && pendingIncoming > 0 && (
-                <span className="rounded-full bg-rose-500 px-1.5 text-[11px] text-white">{pendingIncoming}</span>
+                <span className="rounded-full bg-rose-500 px-1.5 text-[12px] text-white">{pendingIncoming}</span>
               )}
             </span>
           </button>
@@ -122,8 +122,8 @@ export default function TransferInbox({ isOpen, onClose, incoming, outgoing, onC
                     <Avatar name={counterpart} seed={counterpartId} size={40} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-[15px] font-extrabold text-ink">{counterpart}</span>
-                        <span className={`flex-shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${status.className}`}>{status.label}</span>
+                        <span className="truncate text-[15px] font-bold text-ink">{counterpart}</span>
+                        <span className={`flex-shrink-0 rounded-full px-2 py-0.5 text-[12px] font-semibold ${status.className}`}>{status.label}</span>
                       </div>
                       <div className="text-[12px] font-semibold text-slate-500">{heading}</div>
                     </div>

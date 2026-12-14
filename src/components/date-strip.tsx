@@ -31,7 +31,7 @@ export default function DateStrip({ selectedDate, onSelect, busyDays }: DateStri
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between px-1">
-        <label className="relative inline-flex cursor-pointer items-center gap-1.5 text-[15px] font-extrabold text-ink">
+        <label className="relative inline-flex cursor-pointer items-center gap-1.5 text-[15px] font-bold text-ink">
           <CalendarDays className="h-4.5 w-4.5 text-accent" />
           <span data-testid="selected-date-label">{formatJstDate(selectedDate)}</span>
           <input
@@ -46,7 +46,7 @@ export default function DateStrip({ selectedDate, onSelect, busyDays }: DateStri
           whileTap={{ scale: 0.92 }}
           onClick={() => onSelect(today)}
           animate={{ opacity: selectedDate === today ? 0.4 : 1 }}
-          className="rounded-full bg-white/70 px-3 py-1.5 text-[12px] font-bold text-accent border border-slate-900/5"
+          className="rounded-full bg-white/70 px-3 py-1.5 text-[12px] font-semibold text-accent border border-slate-900/5"
         >
           今日
         </motion.button>
@@ -74,13 +74,13 @@ export default function DateStrip({ selectedDate, onSelect, busyDays }: DateStri
                 />
               )}
               <span
-                className={`relative text-[11px] font-bold ${
+                className={`relative text-[12px] font-semibold ${
                   isSelected ? 'text-white/80' : w === 0 ? 'text-rose-500' : w === 6 ? 'text-sky-600' : 'text-slate-400'
                 }`}
               >
                 {isToday ? '今日' : weekdayLabel(w)}
               </span>
-              <span className={`relative mt-0.5 text-[18px] font-extrabold tabular-nums ${isSelected ? 'text-white' : 'text-ink'}`}>
+              <span className={`relative mt-0.5 text-[18px] font-bold tabular-nums ${isSelected ? 'text-white' : 'text-ink'}`}>
                 {dayOfYmd(d)}
               </span>
               <span

@@ -120,17 +120,17 @@ export default function TransferRequestModal({
               >
                 <Check className="h-9 w-9" strokeWidth={3} />
               </motion.div>
-              <p className="text-[18px] font-extrabold text-ink">{recipientName}さんに送信しました</p>
+              <p className="text-[18px] font-bold text-ink">{recipientName}さんに送信しました</p>
             </motion.div>
           ) : (
             <motion.div key="form" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="space-y-5">
               <div className="glass flex items-center gap-3 rounded-[22px] p-4">
                 <Avatar name={ownerName} seed={reservation.user_id} size={44} />
                 <div className="min-w-0">
-                  <div className="text-[13px] font-bold text-slate-500">
+                  <div className="text-[13px] font-semibold text-slate-500">
                     {ownerName}・{vehicleName}
                   </div>
-                  <div className="text-[17px] font-extrabold text-ink tabular-nums">{formatJstRange(reservation.start_time, reservation.end_time)}</div>
+                  <div className="text-[17px] font-bold text-ink tabular-nums">{formatJstRange(reservation.start_time, reservation.end_time)}</div>
                 </div>
               </div>
 
@@ -138,7 +138,7 @@ export default function TransferRequestModal({
                 <div>
                   <FieldLabel>譲る相手</FieldLabel>
                   {members.length === 0 ? (
-                    <p className="text-[13px] font-semibold text-slate-400">他のメンバーがいません</p>
+                    <p className="text-[13px] font-medium text-slate-500">他のメンバーがいません</p>
                   ) : (
                     <div className="flex flex-wrap gap-2">
                       {members.map((m) => (

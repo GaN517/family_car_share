@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { adminDb } from '@/lib/firebase-admin';
+import { normalizeStyle, renderNotice, type Notice, type NoticeAction } from './line-cards';
 
 /**
  * LINE Messaging API クライアント（公式アカウント連携）
@@ -62,13 +63,19 @@ export async function pushLine(to: string, messages: LineMessage[]) {
   await callLineApi('/message/push', { to, messages: messages.slice(0, 5) });
 }
 
-export type NotificationKind = 'new_reservation' | 'reminder' | 'transfer';
+export type NotificationKind = 'new_reservation' | 'reminder' | 'transfer' | 'ride';
+
+/** 通知の種類（設定画面・グループ設定で共通） */
+export const NOTIFICATION_KINDS: NotificationKind[] = ['new_reservation', 'reminder', 'transfer', 'ride'];
+
+const isNotice = (m: Notice | LineMessage[]): m is Notice => !Array.isArray(m);
 
 /**
  * アプリのユーザー ID を指定して LINE 通知を送信します。
  * LINE 未連携のユーザーや、該当する通知をオフにしているユーザーはスキップします。
+ * Notice を渡すと、ユーザーごとの表示形式（カード / テキスト）に合わせて送信します。
  */
-export async function notifyUsers(uids: string[], kind: NotificationKind, messages: LineMessage[]) {
+export async function notifyUsers(uids: string[], kind: NotificationKind, message: Notice | LineMessage[]) {
   if (!isLineConfigured()) return;
   const unique = [...new Set(uids.filter(Boolean))];
   await Promise.all(
@@ -78,6 +85,7 @@ export async function notifyUsers(uids: string[], kind: NotificationKind, messag
         const profile = snap.data();
         if (!profile?.line_user_id) return;
         if (profile.line_notifications?.[kind] === false) return;
+        const messages = isNotice(message) ? renderNotice(message, normalizeStyle(profile.line_message_style)) : message;
         await pushLine(profile.line_user_id, messages);
       } catch (e) {
         console.error(`LINE 通知送信エラー (uid=${uid}):`, e);
@@ -85,6 +93,66 @@ export async function notifyUsers(uids: string[], kind: NotificationKind, messag
     })
   );
 }
+
+/**
+ * 家族のグループ LINE へ通知します（グループ連携済み・該当通知がオンの場合のみ）。
+ * groupData を渡すと Firestore の再取得を省略します。
+ */
+export async function notifyGroup(
+  groupId: string,
+  kind: NotificationKind,
+  notice: Notice,
+  groupData?: FirebaseFirestore.DocumentData
+) {
+  if (!isLineConfigured() || !groupId) return;
+  try {
+    const group = groupData || (await adminDb.collection('groups').doc(groupId).get()).data();
+    if (!group?.line_group_id) return;
+    if (group.line_group_notifications?.[kind] === false) return;
+    await pushLine(group.line_group_id, renderNotice(notice, normalizeStyle(group.line_message_style)));
+  } catch (e) {
+    console.error(`グループ LINE 通知送信エラー (group=${groupId}):`, e);
+  }
+}
+
+/** 個人宛てとグループ宛てをまとめて送信します */
+export async function notifyAll(params: {
+  groupId?: string;
+  kind: NotificationKind;
+  users?: { uids: string[]; notice: Notice }[];
+  /** グループ宛て（省略時はグループへ送らない） */
+  group?: Notice;
+}) {
+  await Promise.all([
+    ...(params.users || []).map((u) => notifyUsers(u.uids, params.kind, u.notice)),
+    ...(params.group && params.groupId ? [notifyGroup(params.groupId, params.kind, params.group)] : []),
+  ]);
+}
+
+/** LINE グループメンバーの表示名（取得できなければ null） */
+export async function getLineGroupMemberName(
+  lineGroupId: string,
+  lineUserId: string,
+  kind: 'group' | 'room' = 'group'
+): Promise<string | null> {
+  const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+  if (!token) return null;
+  try {
+    const res = await fetch(`${LINE_API}/${kind}/${lineGroupId}/member/${lineUserId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    return ((await res.json()) as { displayName?: string }).displayName || null;
+  } catch {
+    return null;
+  }
+}
+
+/** アプリを開くボタン（Notice 用・アプリ URL 未設定時は空配列） */
+export const openAppNoticeAction = (label = 'アプリで確認', path = ''): NoticeAction[] => {
+  const appUrl = getAppUrl();
+  return appUrl ? [{ label, uri: `${appUrl}${path}` }] : [];
+};
 
 /** テキストメッセージ */
 export const textMessage = (text: string): LineMessage => ({ type: 'text', text: text.slice(0, 5000) });

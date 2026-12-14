@@ -14,6 +14,9 @@ import {
   sendPasswordResetEmail
 } from 'firebase/auth';
 import LineSettings from '@/components/line-settings';
+import LineGroupSettings from '@/components/line-group-settings';
+import ReleaseNotesSheet from '@/components/release-notes-sheet';
+import { APP_VERSION } from '@/lib/release-notes';
 import { 
   doc, 
   getDoc, 
@@ -478,6 +481,7 @@ export default function LoginPage() {
   };
 
   const [inviteCopied, setInviteCopied] = useState(false);
+  const [releaseOpen, setReleaseOpen] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
 
   const copyInviteCode = () => {
@@ -525,7 +529,7 @@ export default function LoginPage() {
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.1 }}
-              className="text-[26px] font-extrabold tracking-tight text-ink"
+              className="text-[26px] font-bold tracking-tight text-ink"
             >
               Family Car Share
             </motion.h1>
@@ -566,7 +570,7 @@ export default function LoginPage() {
                   exit={{ opacity: 0, x: -30 }}
                   className="space-y-4"
                 >
-                  <h2 className="text-[18px] font-extrabold text-ink">パスワードの再設定</h2>
+                  <h2 className="text-[18px] font-bold text-ink">パスワードの再設定</h2>
                   <div>
                     <FieldLabel htmlFor="reset-email">メールアドレス</FieldLabel>
                     <div className="relative">
@@ -662,7 +666,7 @@ export default function LoginPage() {
                   </Button>
 
                   {!isSignUp && (
-                    <button type="button" onClick={() => switchAuthMode('reset')} className="block w-full py-1 text-[13px] font-bold text-slate-500">
+                    <button type="button" onClick={() => switchAuthMode('reset')} className="block w-full py-1 text-[13px] font-semibold text-slate-500">
                       パスワードをお忘れの方
                     </button>
                   )}
@@ -694,7 +698,7 @@ export default function LoginPage() {
                 <ChevronLeft className="h-5 w-5" />
               </motion.button>
             )}
-            <h1 className="text-[24px] font-extrabold tracking-tight text-ink">設定</h1>
+            <h1 className="text-[24px] font-bold tracking-tight text-ink">設定</h1>
           </header>
 
           <motion.div
@@ -708,7 +712,7 @@ export default function LoginPage() {
               <div className="flex items-center gap-3">
                 <Avatar name={profile?.name || 'U'} seed={currentUser.uid} size={52} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[17px] font-extrabold text-ink">{profile?.name || 'ユーザー'}</div>
+                  <div className="truncate text-[17px] font-bold text-ink">{profile?.name || 'ユーザー'}</div>
                   <div className="truncate text-[13px] font-semibold text-slate-500">{profile?.email}</div>
                 </div>
                 <motion.button
@@ -753,7 +757,7 @@ export default function LoginPage() {
                       placeholder="ABCD12"
                       value={inviteCodeInput}
                       onChange={(e) => setInviteCodeInput(e.target.value)}
-                      className="glass-input h-12 px-4 text-center font-extrabold uppercase tracking-[0.3em]"
+                      className="glass-input h-12 px-4 text-center font-bold uppercase tracking-[0.3em]"
                     />
                     <Button type="submit" variant="dark" className="h-12 flex-shrink-0" loading={groupLoading} data-testid="join-group">
                       参加
@@ -767,8 +771,8 @@ export default function LoginPage() {
                 <Section title={group.name} icon={<Users className="h-4.5 w-4.5" />}>
                   <div className="flex items-center justify-between rounded-2xl bg-white/60 px-4 py-3">
                     <div>
-                      <div className="text-[11px] font-bold text-slate-400">招待コード</div>
-                      <div className="text-[22px] font-extrabold tracking-[0.25em] text-ink" data-testid="invite-code">
+                      <div className="text-[12px] font-semibold text-slate-500">招待コード</div>
+                      <div className="text-[22px] font-bold tracking-[0.25em] text-ink" data-testid="invite-code">
                         {group.invite_code}
                       </div>
                     </div>
@@ -856,7 +860,8 @@ export default function LoginPage() {
                   </form>
                 </Section>
 
-                {/* LINE 公式アカウント連携 */}
+                {/* LINE 公式アカウント連携（家族のグループ / 個人） */}
+                <LineGroupSettings />
                 <LineSettings />
 
                 {/* iCal 購読用連携 */}
@@ -884,7 +889,7 @@ export default function LoginPage() {
                       同期 URL を発行
                     </Button>
                   )}
-                  <p className="text-[12px] font-semibold text-slate-400">Google / Apple カレンダーの「URL で購読」に貼り付け</p>
+                  <p className="text-[12px] font-medium text-slate-500">Google / Apple カレンダーの「URL で購読」に貼り付け</p>
                 </Section>
 
                 {/* カレンダーテンプレート設定 */}
@@ -892,7 +897,7 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setShowTemplates((v) => !v)}
-                    className="flex w-full items-center justify-between text-[15px] font-extrabold text-ink"
+                    className="flex w-full items-center justify-between text-[15px] font-bold text-ink"
                   >
                     <span className="flex items-center gap-2">
                       <FileText className="h-4.5 w-4.5 text-accent" />
@@ -933,7 +938,7 @@ export default function LoginPage() {
                             className="glass-input px-4 py-3"
                           />
                         </div>
-                        <p className="text-[12px] font-semibold text-slate-400">
+                        <p className="text-[12px] font-medium text-slate-500">
                           {'{vehicle_name} {user_name} {invited_emails} {destination} {purpose}'}
                         </p>
                         <Notice kind="success">{saveSuccess ? '保存しました' : null}</Notice>
@@ -954,6 +959,16 @@ export default function LoginPage() {
               </Button>
               <Notice kind="success">{accountMessage}</Notice>
             </Section>
+
+            {/* バージョン・リリースノート */}
+            <button
+              onClick={() => setReleaseOpen(true)}
+              className="mx-auto block py-2 text-[13px] font-medium text-slate-400 tabular-nums"
+              data-testid="settings-version"
+            >
+              Family Car Share v{APP_VERSION} ・ リリースノート
+            </button>
+            <ReleaseNotesSheet open={releaseOpen} onClose={() => setReleaseOpen(false)} />
           </motion.div>
         </motion.main>
       )}
@@ -969,7 +984,7 @@ function Section({ title, icon, children }: { title?: string; icon?: React.React
       className="glass space-y-3 rounded-[26px] p-5"
     >
       {title && (
-        <h2 className="flex items-center gap-2 text-[15px] font-extrabold text-ink">
+        <h2 className="flex items-center gap-2 text-[15px] font-bold text-ink">
           <span className="text-accent">{icon}</span>
           {title}
         </h2>
