@@ -5,6 +5,7 @@ import { replyLine, textMessage, verifyLineSignature, openAppAction, buttonsMess
 import { noticesToCarousel, renderNotice, normalizeStyle, type Notice } from '@/lib/server/line-cards';
 import { assignRide, cancelRide, createRide, findGroupByLineGroupId, listRides, parseRideText, rideNotice, unassignRide } from '@/lib/server/rides';
 import { toJstYmd, toJstHm } from '@/lib/datetime';
+import { findGroupByLineMember, rideFormUrl } from '@/lib/server/liff';
 import { findProfileByLineUserId, upcomingReservationsText } from '@/lib/server/notifications';
 import { listTransfers, respondTransfer } from '@/lib/server/transfers';
 import { formatJstRange } from '@/lib/datetime';
@@ -92,6 +93,17 @@ async function handleText(lineUserId: string, replyToken: string, text: string) 
   }
 
   const profile = await findProfileByLineUserId(lineUserId);
+
+  // アプリ未連携の家族でも、連携済みの家族グループ LINE のメンバーなら送迎は使える（リッチメニューの「送迎一覧」など）
+  if (!profile && /^送迎/.test(text)) {
+    const groupId = await findGroupByLineMember(lineUserId);
+    if (groupId) {
+      const group = { id: groupId, ...((await adminDb.collection('groups').doc(groupId).get()).data() || {}) };
+      await handleRideCommand({ text, replyToken, group, lineUserId, inGroup: false, profile: null });
+      return;
+    }
+  }
+
   if (!profile) {
     await replyLine(replyToken, [textMessage('まだアカウントが連携されていません。\nアプリの「設定・管理」→「LINE 連携」で表示される6桁のコードを送信してください。')]);
     return;
@@ -341,13 +353,18 @@ async function linkGroup(lineGroupId: string, inviteCode: string, replyToken: st
       title: `「${groupDoc.data().name || 'ファミリー'}」と連携しました`,
       accent: 'green',
       lead: 'これからは予約・リマインド・譲渡・送迎依頼の通知がこのグループにも届きます。',
+      note: rideFormUrl(groupDoc.id)
+        ? 'このカードを長押しして「アナウンス」に設定すると、トーク上部に固定され、いつでも「入力画面で依頼する」から送迎を依頼できます。'
+        : GROUP_HELP.note,
+      actions: rideFormUrl(groupDoc.id) ? [{ label: '入力画面で依頼する', uri: rideFormUrl(groupDoc.id), primary: true }] : [],
     },
     group
   );
 }
 
 /** 日時を選んで送迎を依頼するカード（place を渡すと、選んだ日時にその場所・メモを付けて依頼） */
-function ridePickerNotice(place = ''): Notice {
+function ridePickerNotice(place = '', groupId?: string): Notice {
+  const formUrl = rideFormUrl(groupId);
   // postback の data は 300 文字まで（URL エンコード後）のため、場所・メモは 25 文字に制限
   const memo = place.slice(0, 25);
   const now = new Date();
@@ -357,7 +374,11 @@ function ridePickerNotice(place = ''): Notice {
     emoji: '🙋',
     title: '送迎を依頼する',
     accent: 'teal',
-    lead: memo ? `「${memo}」の送迎ですね。下のボタンから日時を選んでください。` : '下のボタンから送迎してほしい日時を選んでください。',
+    lead: memo
+      ? `「${memo}」の送迎ですね。下のボタンから日時を選んでください。`
+      : formUrl
+        ? '「入力画面で依頼する」から日時と場所を入力してください。'
+        : '下のボタンから送迎してほしい日時を選んでください。',
     rows: memo
       ? [['場所・メモ', memo]]
       : [
@@ -366,11 +387,13 @@ function ridePickerNotice(place = ''): Notice {
           ['今日・明日', '「送迎 明日 7時半 学校」'],
         ],
     actions: [
+      // LINE の中で開く入力画面（日時・迎え先・行き先・メモをまとめて入力）
+      ...(formUrl && !memo ? [{ label: '入力画面で依頼する', uri: formUrl, primary: true }] : []),
       {
         label: '日時を選んで依頼',
         data: `action=ride_new${memo ? `&note=${encodeURIComponent(memo)}` : ''}`,
         datetime: { initial: fmt(next), min: fmt(now), max: fmt(new Date(now.getTime() + 180 * 86400000)) },
-        primary: true,
+        primary: !formUrl || !!memo,
       },
     ],
   };
@@ -415,7 +438,7 @@ async function handleRideCommand(p: {
     const isBareCommand = /^送迎(を?依頼)?(お願い(します)?)?[!！。]?$/.test(text);
     const placeMatch = text.match(/^送迎(?:を?依頼)?(?:お願い(?:します)?)?[\s　]+(.+)$/);
     if (p.inGroup && !isBareCommand && !placeMatch) return;
-    await replyLine(replyToken, renderNotice(ridePickerNotice(placeMatch?.[1].trim() || ''), style));
+    await replyLine(replyToken, renderNotice(ridePickerNotice(placeMatch?.[1].trim() || '', group.id), style));
     return;
   }
   await createRideFromLine({ ...p, pickupAt: parsed.pickupAt, note: parsed.note });
