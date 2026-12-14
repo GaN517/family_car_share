@@ -149,6 +149,12 @@ body {
   color: var(--foreground);
   font-family: var(--font-sans);
   font-feature-settings: "palt";
+  /* 日本語が詰まって見えないよう行間をやや広めに、iOS の自動拡大は無効化 */
+  line-height: 1.6;
+  letter-spacing: 0.01em;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
   overscroll-behavior-y: none;
 }
 

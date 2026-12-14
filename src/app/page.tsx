@@ -4,6 +4,7 @@ export const dynamic = 'force-dynamic';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import dynamicImport from 'next/dynamic';
 import { AnimatePresence, motion, type PanInfo } from 'motion/react';
 import { db, auth } from '@/lib/firebase';
 import { onAuthStateChanged, type User } from 'firebase/auth';
@@ -11,20 +12,29 @@ import { doc, getDoc, collection, query, where, getDocs, onSnapshot } from 'fire
 import { addDaysYmd, jstDayRange, todayJst, toJstYmd } from '@/lib/datetime';
 import { apiFetch } from '@/lib/api-client';
 import { useNow } from '@/lib/hooks/use-now';
-import type { ReservationView, Vehicle } from '@/lib/types';
+import type { ReservationView, RideView, Vehicle } from '@/lib/types';
+import { APP_VERSION } from '@/lib/release-notes';
 import VehicleTabs from '@/components/vehicle-tabs';
 import Timeline from '@/components/timeline';
 import NextUp from '@/components/next-up';
 import DateStrip from '@/components/date-strip';
-import ReservationModal from '@/components/reservation-modal';
-import TransferRequestModal from '@/components/transfer-request-modal';
-import TransferInbox, { type TransferItem } from '@/components/transfer-inbox';
+import UpcomingList from '@/components/upcoming-list';
+import type { TransferItem } from '@/components/transfer-inbox';
+import { useReleaseNotesAutoOpen } from '@/components/release-notes-sheet';
 import { DashboardSkeleton } from '@/components/skeletons';
 import { Button } from '@/components/ui/primitives';
-import { Settings, Plus, ArrowRightLeft, Users, Car } from 'lucide-react';
+import { Settings, Plus, ArrowRightLeft, Users, Car, HandHelping } from 'lucide-react';
+
+// 初期表示に不要なシート類は必要になってから読み込む（初回表示の JS を軽くする）
+const ReservationModal = dynamicImport(() => import('@/components/reservation-modal'), { ssr: false });
+const TransferRequestModal = dynamicImport(() => import('@/components/transfer-request-modal'), { ssr: false });
+const TransferInbox = dynamicImport(() => import('@/components/transfer-inbox'), { ssr: false });
+const RidesSheet = dynamicImport(() => import('@/components/rides-sheet'), { ssr: false });
+const ReleaseNotesSheet = dynamicImport(() => import('@/components/release-notes-sheet'), { ssr: false });
 
 const SELECTED_DATE_KEY = 'fcs:selectedDate';
 const SELECTED_VEHICLE_KEY = 'fcs:selectedVehicleId';
+const VIEW_KEY = 'fcs:view';
 
 const readSession = (key: string): string | null => {
   try {
@@ -98,6 +108,41 @@ export default function DashboardPage() {
     const res = await apiFetch<{ incoming: TransferItem[]; outgoing: TransferItem[] }>('/api/transfers');
     if (res.success && res.data) setTransfers(res.data);
   }, []);
+
+  // 送迎依頼
+  const [rides, setRides] = useState<RideView[]>([]);
+  const [isRidesOpen, setIsRidesOpen] = useState(false);
+  const fetchRides = useCallback(async () => {
+    const res = await apiFetch<RideView[]>('/api/rides');
+    if (res.success && res.data) setRides(res.data);
+  }, []);
+
+  // 表示切り替え（日別 / 今後の一覧）
+  const [view, setView] = useState<'day' | 'list'>('day');
+  useEffect(() => {
+    if (readSession(VIEW_KEY) === 'list') setView('list');
+    // LINE の「アプリで開く」(/?view=rides) から来たら送迎依頼を開く
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'rides') {
+      setIsRidesOpen(true);
+      window.history.replaceState(null, '', '/');
+    }
+  }, []);
+  useEffect(() => writeSession(VIEW_KEY, view), [view]);
+
+  // 表示が落ち着いたらシート類を先読み（初回タップ時に待たせない）
+  useEffect(() => {
+    const preload = () => {
+      import('@/components/reservation-modal');
+      import('@/components/rides-sheet');
+      import('@/components/transfer-inbox');
+    };
+    const w = window as Window & { requestIdleCallback?: (cb: () => void) => number };
+    if (w.requestIdleCallback) w.requestIdleCallback(preload);
+    else setTimeout(preload, 1500);
+  }, []);
+
+  const [isReleaseOpen, setIsReleaseOpen] = useReleaseNotesAutoOpen(!!currentUser);
 
   // 初期データの取得 (プロフィール, グループ, メンバー, 車両リスト)
   const fetchInitialData = useCallback(async (uid: string) => {
@@ -247,18 +292,25 @@ export default function DashboardPage() {
     [allReservations, selectedVehicleId]
   );
 
-  // 譲渡依頼の定期取得（画面に戻ったとき・1分ごと）
+  // 譲渡依頼・送迎依頼の定期取得（画面に戻ったとき・1分ごと）
   useEffect(() => {
-    if (!currentUser) return;
-    fetchTransfers();
-    const timer = setInterval(fetchTransfers, 60 * 1000);
-    const onFocus = () => fetchTransfers();
+    if (!currentUser || !groupId) return;
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      fetchTransfers();
+      fetchRides();
+    };
+    refresh();
+    const timer = setInterval(refresh, 60 * 1000);
+    const onFocus = refresh;
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };
-  }, [currentUser, fetchTransfers]);
+  }, [currentUser, groupId, fetchTransfers, fetchRides]);
+
+  const openRideCount = rides.filter((r) => r.status === 'open' && new Date(r.pickup_at).getTime() > now).length;
 
   const pendingIncomingCount = transfers.incoming.filter((t) => t.status === 'pending').length;
   const pendingTransferIds = useMemo(
@@ -318,10 +370,10 @@ export default function DashboardPage() {
     setIsModalOpen(true);
   };
 
-  // 予約更新後のコールバック
-  const handleSuccess = async () => {
-    if (currentUser) await fetchInitialData(currentUser.uid);
+  // 予約更新後のコールバック（予約はリアルタイム購読で反映されるため、再読み込みは不要）
+  const handleSuccess = () => {
     fetchTransfers();
+    fetchRides();
   };
 
   const selectedVehicleName = vehicles.find((v) => v.id === selectedVehicleId)?.name || '車両';
@@ -349,7 +401,7 @@ export default function DashboardPage() {
             >
               <Users className="h-8 w-8" />
             </motion.div>
-            <h2 className="text-[20px] font-extrabold text-ink">グループに参加してください</h2>
+            <h2 className="text-[20px] font-bold text-ink">グループに参加してください</h2>
             <Button className="w-full" onClick={() => router.push('/login')}>
               グループを設定
             </Button>
@@ -369,10 +421,43 @@ export default function DashboardPage() {
             animate={{ opacity: 1, y: 0 }}
             className="mb-3 flex items-center justify-between py-2"
           >
-            <h1 className="flex items-center gap-2 text-[22px] font-extrabold tracking-tight text-ink" data-testid="group-name">
-              {group?.name || 'ファミリー'}
-            </h1>
+            <div className="min-w-0">
+              <h1 className="truncate text-[22px] font-bold tracking-tight text-ink" data-testid="group-name">
+                {group?.name || 'ファミリー'}
+              </h1>
+              <button
+                onClick={() => setIsReleaseOpen(true)}
+                className="text-[12px] font-medium text-slate-400 tabular-nums"
+                data-testid="app-version"
+              >
+                v{APP_VERSION} ・ リリースノート
+              </button>
+            </div>
             <div className="flex items-center gap-2">
+              <motion.button
+                whileTap={{ scale: 0.88 }}
+                onClick={() => {
+                  fetchRides();
+                  setIsRidesOpen(true);
+                }}
+                className="glass relative flex h-11 w-11 items-center justify-center rounded-full text-teal-600"
+                aria-label="送迎依頼"
+                data-testid="open-rides"
+              >
+                <HandHelping className="h-5 w-5" />
+                <AnimatePresence>
+                  {openRideCount > 0 && (
+                    <motion.span
+                      initial={{ scale: 0 }}
+                      animate={{ scale: 1 }}
+                      exit={{ scale: 0 }}
+                      className="absolute -top-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-teal-500 px-1 text-[11px] font-semibold text-white ring-2 ring-white"
+                    >
+                      {openRideCount}
+                    </motion.span>
+                  )}
+                </AnimatePresence>
+              </motion.button>
               <motion.button
                 whileTap={{ scale: 0.88 }}
                 onClick={() => {
@@ -391,7 +476,7 @@ export default function DashboardPage() {
                       animate={{ scale: 1 }}
                       exit={{ scale: 0 }}
                       transition={{ type: 'spring', stiffness: 600, damping: 18 }}
-                      className="absolute -top-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[11px] font-bold text-white ring-2 ring-white"
+                      className="absolute -top-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[11px] font-semibold text-white ring-2 ring-white"
                     >
                       {pendingIncomingCount}
                     </motion.span>
@@ -430,6 +515,38 @@ export default function DashboardPage() {
               />
 
               <div ref={timelineRef} className="mt-7 scroll-mt-16 space-y-3">
+                {/* 表示切り替え: 日別 / 今後の一覧 */}
+                <div className="glass relative grid grid-cols-2 rounded-full p-1" role="tablist" aria-label="表示切り替え">
+                  {(['day', 'list'] as const).map((v) => (
+                    <button
+                      key={v}
+                      role="tab"
+                      aria-selected={view === v}
+                      onClick={() => setView(v)}
+                      data-testid={`view-${v}`}
+                      className={`relative h-9 rounded-full text-[14px] font-semibold transition-colors ${view === v ? 'text-white' : 'text-slate-500'}`}
+                    >
+                      {view === v && (
+                        <motion.span layoutId="view-pill" className="absolute inset-0 rounded-full bg-ink" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />
+                      )}
+                      <span className="relative">{v === 'day' ? '日別' : '今後の一覧'}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {view === 'list' ? (
+                  <UpcomingList
+                    reservations={allReservations}
+                    vehicles={vehicles}
+                    currentUserId={currentUser?.uid || null}
+                    now={now}
+                    onSelect={(res) => {
+                      setView('day');
+                      jumpTo(res);
+                    }}
+                  />
+                ) : (
+                <>
                 <VehicleTabs vehicles={vehicles} selectedVehicleId={selectedVehicleId} onSelectVehicle={setSelectedVehicleId} />
                 <DateStrip selectedDate={selectedDate} onSelect={selectDate} busyDays={busyDays} />
 
@@ -458,6 +575,8 @@ export default function DashboardPage() {
                     </motion.div>
                   </AnimatePresence>
                 </motion.div>
+                </>
+                )}
               </div>
 
               {/* 予約作成ボタン */}
@@ -505,6 +624,18 @@ export default function DashboardPage() {
             outgoing={transfers.outgoing}
             onChanged={fetchTransfers}
           />
+
+          <RidesSheet
+            open={isRidesOpen}
+            onClose={() => setIsRidesOpen(false)}
+            rides={rides}
+            vehicles={vehicles}
+            currentUserId={currentUser?.uid || null}
+            now={now}
+            onChanged={fetchRides}
+          />
+
+          <ReleaseNotesSheet open={isReleaseOpen} onClose={() => setIsReleaseOpen(false)} />
         </motion.div>
       )}
     </AnimatePresence>

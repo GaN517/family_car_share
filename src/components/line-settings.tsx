@@ -10,14 +10,42 @@ interface LineStatus {
   configured: boolean;
   friend_url: string;
   linked: boolean;
-  notifications: { new_reservation: boolean; reminder: boolean; transfer: boolean };
+  message_style: 'card' | 'text';
+  notifications: { new_reservation: boolean; reminder: boolean; transfer: boolean; ride: boolean };
 }
 
 const NOTIFICATION_LABELS: { key: keyof LineStatus['notifications']; label: string; desc: string }[] = [
   { key: 'new_reservation', label: '新規予約の通知', desc: '家族が車を予約したとき' },
   { key: 'reminder', label: '予約リマインド', desc: '前日の夜と開始の1〜2時間前' },
   { key: 'transfer', label: '譲渡の依頼・完了の通知', desc: '譲渡の依頼・回答・成立時（LINE 上で承諾も可能）' },
+  { key: 'ride', label: '送迎依頼の通知', desc: '送迎の依頼・担当決定・取り消し' },
 ];
+
+/** カード / テキストの切り替え（個人・グループ共通） */
+export function MessageStyleToggle({ value, onChange }: { value: 'card' | 'text'; onChange: (v: 'card' | 'text') => void }) {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-2xl bg-white/60 px-4 py-3">
+      <div>
+        <span className="block text-[14px] font-semibold text-ink">通知の表示形式</span>
+        <span className="text-[12px] text-slate-500">カードは日時・ボタンが見やすい形式です</span>
+      </div>
+      <div className="grid flex-shrink-0 grid-cols-2 rounded-full bg-slate-900/6 p-0.5" role="radiogroup" aria-label="通知の表示形式">
+        {(['card', 'text'] as const).map((v) => (
+          <button
+            key={v}
+            type="button"
+            role="radio"
+            aria-checked={value === v}
+            onClick={() => value !== v && onChange(v)}
+            className={`h-8 rounded-full px-3 text-[13px] font-semibold transition-colors ${value === v ? 'bg-white text-ink shadow-sm' : 'text-slate-500'}`}
+          >
+            {v === 'card' ? 'カード' : 'テキスト'}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** LINE 公式アカウント連携の設定（連携コード発行・通知設定・解除） */
 export default function LineSettings() {
@@ -77,6 +105,16 @@ export default function LineSettings() {
     }
   };
 
+  const changeStyle = async (style: 'card' | 'text') => {
+    if (!status) return;
+    setStatus({ ...status, message_style: style });
+    const res = await apiFetch('/api/line/link', { method: 'PATCH', body: { message_style: style } });
+    if (!res.success) {
+      setError(res.error || '表示形式の保存に失敗しました。');
+      load();
+    }
+  };
+
   const copyCode = () => {
     if (!code) return;
     navigator.clipboard.writeText(code.code);
@@ -91,9 +129,9 @@ export default function LineSettings() {
       className="glass space-y-3 rounded-[26px] p-5"
       data-testid="line-settings"
     >
-      <h2 className="flex items-center gap-2 text-[15px] font-extrabold text-ink">
+      <h2 className="flex items-center gap-2 text-[15px] font-bold text-ink">
         <MessageCircle className="h-4.5 w-4.5 text-[#06C755]" />
-        LINE 連携
+        LINE 連携（個人）
       </h2>
 
       <Notice kind="error">{error}</Notice>
@@ -104,10 +142,10 @@ export default function LineSettings() {
           <div className="skeleton h-12 rounded-2xl" />
         </div>
       ) : !status.configured ? (
-        <p className="text-[13px] font-semibold text-slate-400">未設定（管理者が LINE チャネルを設定すると利用できます）</p>
+        <p className="text-[13px] font-medium text-slate-500">未設定（管理者が LINE チャネルを設定すると利用できます）</p>
       ) : status.linked ? (
         <div className="space-y-2">
-          <p className="inline-flex items-center gap-1.5 rounded-full bg-[#06C755]/10 px-3 py-1 text-[13px] font-bold text-[#06a347]">
+          <p className="inline-flex items-center gap-1.5 rounded-full bg-[#06C755]/10 px-3 py-1 text-[13px] font-semibold text-[#06a347]">
             <Check className="h-4 w-4" />
             連携済み
           </p>
@@ -124,7 +162,7 @@ export default function LineSettings() {
               >
                 <div>
                   <span className="block text-[14px] font-bold text-ink">{label}</span>
-                  <span className="text-[12px] font-semibold text-slate-400">{desc}</span>
+                  <span className="text-[12px] font-medium text-slate-500">{desc}</span>
                 </div>
                 <span className={`relative h-7 w-12 flex-shrink-0 rounded-full transition-colors ${on ? 'bg-[#06C755]' : 'bg-slate-900/12'}`}>
                   <motion.span
@@ -136,7 +174,8 @@ export default function LineSettings() {
               </button>
             );
           })}
-          <p className="px-1 text-[12px] font-semibold text-slate-400">トークで「予約」「譲渡」と送ると一覧を返信します</p>
+          <MessageStyleToggle value={status.message_style} onChange={changeStyle} />
+          <p className="px-1 text-[12px] text-slate-500">トークで「予約」「譲渡」「送迎一覧」と送ると一覧を返信します</p>
           <Button variant="secondary" size="sm" className="w-full" onClick={unlink} disabled={busy} icon={<Link2Off className="h-4 w-4" />}>
             連携を解除
           </Button>
@@ -169,7 +208,7 @@ export default function LineSettings() {
                 className="space-y-1 rounded-2xl bg-white/70 p-4 text-center"
               >
                 <div className="flex items-center justify-center gap-2">
-                  <span className="text-[30px] font-extrabold tracking-[0.3em] text-ink tabular-nums">{code.code}</span>
+                  <span className="text-[30px] font-bold tracking-[0.3em] text-ink tabular-nums">{code.code}</span>
                   <motion.button
                     whileTap={{ scale: 0.85 }}
                     onClick={copyCode}
@@ -179,7 +218,7 @@ export default function LineSettings() {
                     {copied ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4" />}
                   </motion.button>
                 </div>
-                <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-slate-400">
+                <span className="inline-flex items-center gap-1 text-[12px] font-medium text-slate-500">
                   {new Date(code.expires_at).toLocaleTimeString('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit' })}まで有効
                   <Loader2 className="h-3 w-3 animate-spin" />
                 </span>

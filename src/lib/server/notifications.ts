@@ -1,9 +1,10 @@
 import { adminDb, Timestamp } from '@/lib/firebase-admin';
 import { addDaysYmd, formatJstDate, jstDayRange, toJstHm, todayJst } from '@/lib/datetime';
 import { getGroupMembers, describeRange, type TimeRange } from './reservations';
-import { notifyUsers, openAppAction, buttonsMessage, textMessage, isLineConfigured } from './line';
+import { notifyUsers, notifyGroup, openAppNoticeAction, isLineConfigured } from './line';
+import type { Notice } from './line-cards';
 
-/** 新規予約をグループの他メンバーへ LINE 通知します */
+/** 新規予約をグループの他メンバーと家族のグループ LINE へ通知します */
 export async function notifyNewReservation(params: {
   groupId: string;
   creatorUid: string;
@@ -17,26 +18,57 @@ export async function notifyNewReservation(params: {
   if (!isLineConfigured() || params.occurrences.length === 0) return;
   const members = await getGroupMembers(params.groupId);
   const targets = members.map((m) => m.uid).filter((uid) => uid !== params.creatorUid);
-  if (targets.length === 0) return;
 
   const first = params.occurrences[0];
-  const lines = [`🚗 ${params.creatorName}さんが「${params.vehicleName}」を予約しました。`, ''];
+  const rows: [string, string][] = [['車両', params.vehicleName], ['予約者', `${params.creatorName}さん`]];
   if (params.occurrences.length > 1) {
-    lines.push(`🔁 ${params.recurrenceText || '繰り返し予約'}（全${params.occurrences.length}回）`);
-    lines.push(`初回: ${describeRange(first)}`);
-    lines.push(`最終: ${describeRange(params.occurrences[params.occurrences.length - 1])}`);
+    rows.push(['繰り返し', `${params.recurrenceText || '繰り返し予約'}（全${params.occurrences.length}回）`]);
+    rows.push(['初回', describeRange(first)]);
+    rows.push(['最終', describeRange(params.occurrences[params.occurrences.length - 1])]);
   } else {
-    lines.push(`📅 ${describeRange(first)}`);
+    rows.push(['日時', describeRange(first)]);
   }
-  if (params.destination) lines.push(`📍 行き先: ${params.destination}`);
-  if (params.purpose) lines.push(`🏷 目的: ${params.purpose}`);
+  if (params.destination) rows.push(['行き先', params.destination]);
+  if (params.purpose) rows.push(['目的', params.purpose]);
 
-  const messages = [textMessage(lines.join('\n'))];
-  const open = openAppAction('予約状況を見る');
-  if (open.length) {
-    messages.push(buttonsMessage({ altText: '予約状況を確認', text: 'アプリで予約状況を確認できます。', actions: open }));
-  }
-  await notifyUsers(targets, 'new_reservation', messages);
+  const notice: Notice = {
+    emoji: '🚗',
+    title: '新しい予約',
+    accent: 'blue',
+    lead: `${params.creatorName}さんが「${params.vehicleName}」を予約しました。`,
+    rows,
+    actions: openAppNoticeAction('予約状況を見る'),
+  };
+  await Promise.all([
+    targets.length ? notifyUsers(targets, 'new_reservation', notice) : Promise.resolve(),
+    notifyGroup(params.groupId, 'new_reservation', notice),
+  ]);
+}
+
+/** 予約の変更・取消を家族のグループ LINE へ通知します */
+export async function notifyReservationChanged(params: {
+  groupId: string;
+  kind: 'updated' | 'deleted';
+  userName: string;
+  vehicleName: string;
+  range: TimeRange;
+  previous?: TimeRange;
+  count?: number;
+}) {
+  if (!isLineConfigured()) return;
+  const updated = params.kind === 'updated';
+  const rows: [string, string][] = [['車両', params.vehicleName], ['予約者', `${params.userName}さん`]];
+  if (updated && params.previous) rows.push(['変更前', describeRange(params.previous)]);
+  rows.push([updated ? '変更後' : '日時', describeRange(params.range)]);
+  if (!updated && (params.count || 1) > 1) rows.push(['件数', `繰り返し予約 ${params.count}件`]);
+
+  await notifyGroup(params.groupId, 'new_reservation', {
+    emoji: updated ? '✏️' : '🗑',
+    title: updated ? '予約が変更されました' : '予約が取り消されました',
+    accent: updated ? 'orange' : 'gray',
+    rows,
+    actions: openAppNoticeAction('予約状況を見る'),
+  });
 }
 
 /**
@@ -83,31 +115,58 @@ export async function sendReminders(mode: 'upcoming' | 'daily', leadMinutes = 12
     byUser.set(uid, [...(byUser.get(uid) || []), d]);
   });
 
+  const title = mode === 'daily' ? `明日 ${formatJstDate(rangeStart)} の予約` : 'まもなく予約の時間です';
+  const rowOf = async (r: FirebaseFirestore.DocumentData): Promise<[string, string]> => {
+    const range = `${toJstHm(r.start_time.toDate())}〜${toJstHm(r.end_time.toDate())}`;
+    return [await vehicleName(r.vehicle_id), `${range}${r.destination ? `（${r.destination}）` : ''}`];
+  };
+  const byStart = (a: FirebaseFirestore.QueryDocumentSnapshot, b: FirebaseFirestore.QueryDocumentSnapshot) =>
+    a.data().start_time.toMillis() - b.data().start_time.toMillis();
+
   let sent = 0;
   for (const [uid, docs] of byUser) {
-    const items = await Promise.all(
-      docs
-        .sort((a, b) => a.data().start_time.toMillis() - b.data().start_time.toMillis())
-        .map(async (d) => {
-          const r = d.data();
-          const range = `${toJstHm(r.start_time.toDate())}〜${toJstHm(r.end_time.toDate())}`;
-          const dest = r.destination ? `（${r.destination}）` : '';
-          return `・${await vehicleName(r.vehicle_id)} ${range}${dest}`;
-        })
-    );
-    const header =
-      mode === 'daily'
-        ? `🔔 明日 ${formatJstDate(rangeStart)} の予約リマインドです。`
-        : '🔔 まもなく予約の時間です。';
-    await notifyUsers([uid], 'reminder', [textMessage(`${header}\n\n${items.join('\n')}\n\n不要になった場合はアプリから取り消しまたは譲渡をお願いします。`)]);
+    const rows = await Promise.all(docs.sort(byStart).map((d) => rowOf(d.data())));
+    await notifyUsers([uid], 'reminder', {
+      emoji: '🔔',
+      title,
+      accent: 'violet',
+      rows,
+      note: '不要になった場合はアプリから取り消しまたは譲渡をお願いします。',
+      actions: openAppNoticeAction(),
+    });
     await Promise.all(docs.map((d) => d.ref.update({ [flag]: true })));
     sent += docs.length;
+  }
+
+  // 家族のグループ LINE へは、グループ単位でまとめて1通
+  const vehicleGroups = new Map<string, string>();
+  const groupOfVehicle = async (id: string) => {
+    if (!vehicleGroups.has(id)) {
+      const v = await adminDb.collection('vehicles').doc(id).get();
+      vehicleGroups.set(id, (v.data()?.group_id as string) || '');
+    }
+    return vehicleGroups.get(id)!;
+  };
+  const byGroup = new Map<string, FirebaseFirestore.QueryDocumentSnapshot[]>();
+  for (const d of targets) {
+    const gid = await groupOfVehicle(d.data().vehicle_id);
+    if (gid) byGroup.set(gid, [...(byGroup.get(gid) || []), d]);
+  }
+  for (const [gid, docs] of byGroup) {
+    const members = new Map((await getGroupMembers(gid)).map((m) => [m.uid, (m.name as string) || 'メンバー']));
+    const rows = await Promise.all(
+      docs.sort(byStart).map(async (d) => {
+        const [vehicle, time] = await rowOf(d.data());
+        return [vehicle, `${time} ${members.get(d.data().user_id) || ''}さん`] as [string, string];
+      })
+    );
+    await notifyGroup(gid, 'reminder', { emoji: '🔔', title, accent: 'violet', rows, actions: openAppNoticeAction() });
   }
   return { sent };
 }
 
 /** LINE ユーザー ID からアプリのユーザーを探します */
-export async function findProfileByLineUserId(lineUserId: string) {
+export async function findProfileByLineUserId(lineUserId: string): Promise<({ uid: string } & Record<string, any>) | null> {
   const snap = await adminDb.collection('profiles').where('line_user_id', '==', lineUserId).limit(1).get();
   if (snap.empty) return null;
   return { uid: snap.docs[0].id, ...(snap.docs[0].data() as Record<string, any>) };

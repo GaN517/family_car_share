@@ -1,7 +1,7 @@
 import { adminDb, FieldValue, Timestamp } from '@/lib/firebase-admin';
 import { HttpError, type UserContext } from './auth';
 import { describeRange } from './reservations';
-import { buttonsMessage, notifyUsers, openAppAction, textMessage } from './line';
+import { notifyGroup, notifyUsers, openAppNoticeAction } from './line';
 
 /**
  * 予約枠の譲渡（交渉）
@@ -109,22 +109,42 @@ export async function createTransfer(
   };
   await ref.set(doc);
 
-  // 受信者へ LINE 通知（承諾・辞退ボタン付き）
-  const heading =
-    input.type === 'request'
-      ? `${ctx.name}さんから予約の譲渡依頼が届きました。`
-      : `${ctx.name}さんから予約枠を譲りたいという申し出が届きました。`;
-  const body = `【${doc.vehicle_name}】${rangeOf(doc)}${message ? `\n「${message}」` : ''}`;
-  await notifyUsers([toUserId], 'transfer', [
-    textMessage(`🔄 ${heading}\n\n${body}`),
-    buttonsMessage({
-      altText: heading,
-      text: `この${input.type === 'request' ? '依頼' : '申し出'}に回答してください。\n${doc.vehicle_name} ${rangeOf(doc)}`,
-      actions: [
-        { type: 'postback', label: '承諾する', data: `action=transfer_accept&id=${ref.id}`, displayText: '承諾します' },
-        { type: 'postback', label: 'お断りする', data: `action=transfer_decline&id=${ref.id}`, displayText: 'お断りします' },
-        ...openAppAction(),
-      ],
+  // 受信者へ LINE 通知（承諾・辞退ボタン付き）＋ 家族のグループ LINE へも共有
+  const isRequest = input.type === 'request';
+  const toName = await getUserName(toUserId);
+  const rows: [string, string][] = [
+    ['車両', doc.vehicle_name],
+    ['日時', rangeOf(doc)],
+    [isRequest ? '依頼者' : '申し出', `${ctx.name}さん`],
+    [isRequest ? '予約者' : '譲渡先', `${toName}さん`],
+  ];
+  const answerActions = [
+    { label: '承諾する', data: `action=transfer_accept&id=${ref.id}`, displayText: '承諾します', primary: true },
+    { label: 'お断りする', data: `action=transfer_decline&id=${ref.id}`, displayText: 'お断りします' },
+  ];
+  await Promise.all([
+    notifyUsers([toUserId], 'transfer', {
+      emoji: '🔄',
+      title: isRequest ? '予約の譲渡依頼が届きました' : '予約を譲りたいという申し出',
+      accent: 'orange',
+      lead: isRequest
+        ? `${ctx.name}さんから予約の譲渡依頼が届きました。`
+        : `${ctx.name}さんから予約枠を譲りたいという申し出が届きました。`,
+      rows,
+      note: message ? `「${message}」` : undefined,
+      actions: [...answerActions, ...openAppNoticeAction()],
+    }),
+    notifyGroup(ctx.groupId, 'transfer', {
+      emoji: '🔄',
+      title: isRequest ? '譲渡の依頼' : '譲渡の申し出',
+      accent: 'orange',
+      lead: isRequest
+        ? `${ctx.name}さんが${toName}さんに予約を譲ってほしいと依頼しました。`
+        : `${ctx.name}さんが${toName}さんに予約を譲りたいと申し出ました。`,
+      rows,
+      note: message ? `「${message}」` : undefined,
+      // グループのボタンは回答者本人（LINE 連携済み）だけが操作できます
+      actions: answerActions,
     }),
   ]);
 
@@ -196,27 +216,59 @@ export async function respondTransfer(uid: string, transferId: string, accept: b
 
   const t = result.transfer;
   const [fromName, toName] = await Promise.all([getUserName(t.from_user_id), getUserName(t.to_user_id)]);
-  const detail = `【${t.vehicle_name}】${rangeOf(t)}`;
+  const rows: [string, string][] = [['車両', t.vehicle_name], ['日時', rangeOf(t)]];
+  const replyNote = reply ? `返信:「${reply}」` : undefined;
+  const kindLabel = t.type === 'request' ? '依頼' : '申し出';
 
   if (!result.accepted) {
-    await notifyUsers([t.from_user_id], 'transfer', [
-      textMessage(`🙅 ${toName}さんが譲渡の${t.type === 'request' ? '依頼' : '申し出'}をお断りしました。\n\n${detail}${reply ? `\n返信:「${reply}」` : ''}`),
-    ]);
+    const notice = {
+      emoji: '🙅',
+      title: `譲渡の${kindLabel}はお断りされました`,
+      accent: 'gray' as const,
+      lead: `${toName}さんが${fromName}さんからの譲渡の${kindLabel}をお断りしました。`,
+      rows,
+      note: replyNote,
+    };
+    await Promise.all([notifyUsers([t.from_user_id], 'transfer', notice), notifyGroup(t.group_id, 'transfer', notice)]);
   } else {
     const newOwnerName = result.newOwner === t.from_user_id ? fromName : toName;
     const prevOwnerName = result.newOwner === t.from_user_id ? toName : fromName;
+    const doneRows: [string, string][] = [...rows, ['譲渡元', `${prevOwnerName}さん`], ['譲渡先', `${newOwnerName}さん`]];
     await Promise.all([
-      notifyUsers([result.newOwner!], 'transfer', [
-        textMessage(`✅ 予約の譲渡が完了しました。\n${prevOwnerName}さんから引き継いだ予約があなたの予約になりました。\n\n${detail}${reply ? `\n返信:「${reply}」` : ''}`),
-      ]),
-      notifyUsers([t.owner_id], 'transfer', [
-        textMessage(`✅ 予約の譲渡が完了しました。\n以下の予約は${newOwnerName}さんに引き継がれました。\n\n${detail}`),
-      ]),
+      notifyUsers([result.newOwner!], 'transfer', {
+        emoji: '✅',
+        title: '予約の譲渡が完了しました',
+        accent: 'green',
+        lead: `${prevOwnerName}さんから引き継いだ予約があなたの予約になりました。`,
+        rows: doneRows,
+        note: replyNote,
+        actions: openAppNoticeAction(),
+      }),
+      notifyUsers([t.owner_id], 'transfer', {
+        emoji: '✅',
+        title: '予約の譲渡が完了しました',
+        accent: 'green',
+        lead: `以下の予約は${newOwnerName}さんに引き継がれました。`,
+        rows: doneRows,
+      }),
       notifyUsers(
         (result.others || []).map((o) => o.from_user_id).filter((id) => id !== result.newOwner),
         'transfer',
-        [textMessage(`ℹ️ 以下の予約は別のメンバーへ譲渡されたため、あなたの譲渡依頼は取り消されました。\n\n${detail}`)]
+        {
+          emoji: 'ℹ️',
+          title: '譲渡依頼が取り消されました',
+          accent: 'gray',
+          lead: '以下の予約は別のメンバーへ譲渡されたため、あなたの譲渡依頼は取り消されました。',
+          rows,
+        }
       ),
+      notifyGroup(t.group_id, 'transfer', {
+        emoji: '✅',
+        title: '予約の譲渡が成立しました',
+        accent: 'green',
+        lead: `${prevOwnerName}さんの予約が${newOwnerName}さんに引き継がれました。`,
+        rows: doneRows,
+      }),
     ]);
   }
 
@@ -234,9 +286,14 @@ export async function cancelTransfer(uid: string, transferId: string) {
   await ref.update({ status: 'cancelled', responded_at: FieldValue.serverTimestamp() });
 
   const fromName = await getUserName(uid);
-  await notifyUsers([t.to_user_id], 'transfer', [
-    textMessage(`↩️ ${fromName}さんが譲渡の${t.type === 'request' ? '依頼' : '申し出'}を取り消しました。\n\n【${t.vehicle_name}】${rangeOf(t)}`),
-  ]);
+  const notice = {
+    emoji: '↩️',
+    title: `譲渡の${t.type === 'request' ? '依頼' : '申し出'}が取り消されました`,
+    accent: 'gray' as const,
+    lead: `${fromName}さんが譲渡の${t.type === 'request' ? '依頼' : '申し出'}を取り消しました。`,
+    rows: [['車両', t.vehicle_name], ['日時', rangeOf(t)]] as [string, string][],
+  };
+  await Promise.all([notifyUsers([t.to_user_id], 'transfer', notice), notifyGroup(t.group_id, 'transfer', notice)]);
 }
 
 /** 予約の削除に合わせて、関連する未回答の譲渡依頼を取り消します */

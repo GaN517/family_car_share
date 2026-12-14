@@ -230,6 +230,16 @@ test('ファビコン・アプリアイコンが設定されている', async ({
   const ico = await request.get('/favicon.ico');
   expect(ico.ok()).toBeTruthy();
   expect((await ico.body()).readUInt16LE(2)).toBe(1); // ICO 形式
+
+  // iPhone のホーム画面用アイコン（角が透過していない正方形の PNG）とマニフェスト
+  const appleHref = await page.locator('link[rel="apple-touch-icon"]').getAttribute('href');
+  const apple = await request.get(appleHref!);
+  expect(apple.headers()['content-type']).toContain('image/png');
+  const png = await apple.body();
+  expect(png.readUInt32BE(16)).toBe(180);
+  expect(png[25]).toBe(2); // カラータイプ 2 = RGB（アルファなし）
+  const manifest = await (await request.get('/manifest.webmanifest')).json();
+  expect(manifest.icons.map((i: { sizes: string }) => i.sizes)).toContain('512x512');
 });
 
 test('家族が招待コードで参加し、自分と相手の予約が区別して表示される', async ({ browser }) => {
@@ -319,6 +329,56 @@ test('予約枠の譲渡: 依頼 → 承諾で名義が切り替わる', async (
   await expect(hanakoPage.getByTestId('reservation-card')).toHaveCount(2);
 });
 
+test('送迎依頼: 花子が依頼 → 太郎が車両を選んで引き受けると、担当決定と予約の確保が反映される', async () => {
+  const RIDE_DAY = jstYmd(4);
+
+  // 花子が送迎を依頼
+  await hanakoPage.getByTestId('open-rides').click();
+  const hanakoSheet = hanakoPage.getByTestId('rides-sheet');
+  await expect(hanakoSheet).toBeVisible();
+  await hanakoSheet.getByTestId('ride-new').click();
+  await hanakoSheet.locator('input[type="date"]').fill(RIDE_DAY);
+  await hanakoSheet.locator('input[type="time"]').fill('17:00');
+  await hanakoSheet.getByPlaceholder('例：駅').fill('駅');
+  await hanakoSheet.getByTestId('ride-submit').click();
+  await expect(hanakoSheet.getByTestId('ride-card')).toContainText('募集中');
+  await snap(hanakoPage, '10-rides');
+  await hanakoSheet.getByRole('button', { name: '閉じる' }).click();
+
+  // 太郎の画面に募集中バッジが付き、引き受けられる
+  await taroPage.reload();
+  await expect(taroPage.getByTestId('open-rides')).toContainText('1');
+  await taroPage.getByTestId('open-rides').click();
+  const taroSheet = taroPage.getByTestId('rides-sheet');
+  await expect(taroSheet.getByTestId('ride-card')).toContainText('花子さん');
+  await taroSheet.getByTestId('ride-assign').click();
+  await taroSheet.getByTestId('ride-assign-submit').click();
+  await expect(taroSheet.getByTestId('ride-card')).toContainText('あなたが担当');
+  await taroSheet.getByRole('button', { name: '閉じる' }).click();
+
+  // 送迎時刻の30分前から1時間分の予約が確保され、「今後の一覧」に表示される
+  await taroPage.getByTestId('view-list').click();
+  const item = taroPage.getByTestId('upcoming-list').getByTestId('upcoming-item').filter({ hasText: '16:30〜17:30' });
+  await expect(item).toBeVisible();
+  await snap(taroPage, '11-upcoming');
+
+  // 一覧の予約をタップすると、日別表示のその日へ移動する
+  await item.click();
+  await expect(taroPage.getByTestId('view-day')).toHaveAttribute('aria-selected', 'true');
+  await expect(taroPage.getByTestId('selected-date-label')).toContainText(`${Number(RIDE_DAY.slice(5, 7))}月${Number(RIDE_DAY.slice(8))}日`);
+});
+
+test('今後の一覧: 「自分」で絞り込める', async () => {
+  await hanakoPage.reload();
+  await hanakoPage.getByTestId('view-list').click();
+  const list = hanakoPage.getByTestId('upcoming-list');
+  const all = await list.getByTestId('upcoming-item').count();
+  await list.getByRole('button', { name: '自分', exact: true }).click();
+  const mine = await list.getByTestId('upcoming-item').count();
+  expect(mine).toBeLessThan(all);
+  await hanakoPage.getByTestId('view-day').click();
+});
+
 test('予約の編集と削除', async () => {
   await hanakoPage.getByTestId(`day-${TOMORROW}`).click();
   const card = hanakoPage.getByTestId('reservation-card').filter({ hasText: '10:00' });
@@ -397,7 +457,8 @@ test('リリースノート配信 API: 認証・ドライラン・二重配信�
   expect(dry.status()).toBe(200);
   const dryBody = await dry.json();
   expect(dryBody).toMatchObject({ success: true, dry_run: true, recipients: 0 });
-  expect(dryBody.text).toContain('予約がもっと簡単になりました');
+  expect(dryBody.text).toContain('送迎依頼と家族のグループ LINE に対応しました');
+  expect(dryBody.text).toContain('v1.3.0');
 
   const first = await (await request.post('/api/line/release-notes', { headers })).json();
   expect(first).toMatchObject({ success: true, recipients: 0 });

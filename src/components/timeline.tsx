@@ -44,7 +44,7 @@ const clipLabel = (res: ReservationView, date: string) => ({
 function NowLine({ now }: { now: number }) {
   return (
     <motion.div layout initial={{ opacity: 0, scaleX: 0.6 }} animate={{ opacity: 1, scaleX: 1 }} className="flex items-center gap-2 py-0.5" data-testid="now-line">
-      <span className="text-[11px] font-extrabold text-rose-500 tabular-nums">{toJstHm(now)}</span>
+      <span className="text-[12px] font-semibold text-rose-500 tabular-nums">{toJstHm(now)}</span>
       <span className="relative flex h-2 w-2">
         <span className="absolute inset-0 rounded-full bg-rose-500 animate-pulse-ring" />
         <span className="relative h-2 w-2 rounded-full bg-rose-500" />
@@ -78,7 +78,7 @@ export default function Timeline({
         className="glass flex flex-col items-center gap-1 rounded-[24px] px-6 py-10 text-center"
       >
         <span className="text-[15px] font-bold text-slate-500">予約なし</span>
-        {isToday && <span className="text-[12px] font-semibold text-slate-400">終日空いています</span>}
+        {isToday && <span className="text-[12px] font-medium text-slate-500">終日空いています</span>}
       </motion.div>
     );
   }
@@ -127,11 +127,11 @@ export default function Timeline({
                 )}
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[22px] font-extrabold leading-none tracking-tight text-ink tabular-nums" data-testid="reservation-time">
-                      {startPrefix && <span className="mr-1 align-middle text-[13px] font-bold text-violet-600">{startPrefix}</span>}
+                    <div className="text-[22px] font-bold leading-none tracking-tight text-ink tabular-nums" data-testid="reservation-time">
+                      {startPrefix && <span className="mr-1 align-middle text-[13px] font-semibold text-violet-600">{startPrefix}</span>}
                       {startHm}
                       <span className="mx-1 text-slate-300">–</span>
-                      {endPrefix && <span className="mr-1 align-middle text-[13px] font-bold text-violet-600">{endPrefix}</span>}
+                      {endPrefix && <span className="mr-1 align-middle text-[13px] font-semibold text-violet-600">{endPrefix}</span>}
                       {endHm}
                     </div>
                     <div className="mt-2.5 flex items-center gap-2">
@@ -139,21 +139,21 @@ export default function Timeline({
                       <span className="truncate text-[14px] font-bold text-slate-700" data-testid="reservation-user">
                         {userName}
                       </span>
-                      {isOwn && <span className="rounded-full bg-ink px-2 py-0.5 text-[10px] font-bold text-white">自分</span>}
+                      {isOwn && <span className="rounded-full bg-ink px-2 py-0.5 text-[12px] font-semibold text-white">自分</span>}
                     </div>
                   </div>
                   <div className="flex flex-col items-end gap-1.5">
                     {isOngoing && (
-                      <span className="rounded-full bg-rose-500/10 px-2.5 py-1 text-[11px] font-extrabold text-rose-600 tabular-nums">
+                      <span className="rounded-full bg-rose-500/10 px-2.5 py-1 text-[12px] font-semibold text-rose-600 tabular-nums">
                         使用中・残り{formatDuration(end - now)}
                       </span>
                     )}
                     {!isOngoing && !isFinished && isToday && (
-                      <span className="rounded-full bg-accent/10 px-2.5 py-1 text-[11px] font-extrabold text-accent tabular-nums">
+                      <span className="rounded-full bg-accent/10 px-2.5 py-1 text-[12px] font-semibold text-accent tabular-nums">
                         あと{formatDuration(start - now)}
                       </span>
                     )}
-                    {isFinished && <span className="text-[11px] font-bold text-slate-400">終了</span>}
+                    {isFinished && <span className="text-[12px] font-semibold text-slate-500">終了</span>}
                   </div>
                 </div>
 
@@ -199,7 +199,7 @@ export default function Timeline({
                         <motion.button
                           whileTap={{ scale: 0.95 }}
                           onClick={() => onEditReservation(res)}
-                          className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/80 text-[13px] font-bold text-ink border border-slate-900/5"
+                          className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/80 text-[13px] font-semibold text-ink border border-slate-900/5"
                         >
                           <Pencil className="h-4 w-4" />
                           編集
@@ -208,7 +208,7 @@ export default function Timeline({
                           <motion.button
                             whileTap={{ scale: 0.95 }}
                             onClick={() => onOfferTransfer(res)}
-                            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/80 text-[13px] font-bold text-violet-600 border border-slate-900/5"
+                            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white/80 text-[13px] font-semibold text-violet-600 border border-slate-900/5"
                           >
                             <ArrowRightLeft className="h-4 w-4" />
                             譲る
@@ -220,7 +220,7 @@ export default function Timeline({
                         <motion.button
                           whileTap={{ scale: 0.95 }}
                           onClick={() => onRequestTransfer(res)}
-                          className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-violet-500/10 text-[13px] font-bold text-violet-700"
+                          className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-violet-500/10 text-[13px] font-semibold text-violet-700"
                         >
                           <ArrowRightLeft className="h-4 w-4" />
                           譲ってほしい

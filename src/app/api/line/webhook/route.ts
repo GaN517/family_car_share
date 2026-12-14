@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb, FieldValue } from '@/lib/firebase-admin';
 import { HttpError } from '@/lib/server/auth';
-import { replyLine, textMessage, verifyLineSignature, openAppAction, buttonsMessage } from '@/lib/server/line';
+import { replyLine, textMessage, verifyLineSignature, openAppAction, buttonsMessage, getLineGroupMemberName, openAppNoticeAction } from '@/lib/server/line';
+import { noticesToCarousel, renderNotice, normalizeStyle, type Notice } from '@/lib/server/line-cards';
+import { assignRide, cancelRide, createRide, findGroupByLineGroupId, listRides, parseRideText, rideNotice, unassignRide } from '@/lib/server/rides';
+import { toJstYmd, toJstHm } from '@/lib/datetime';
 import { findProfileByLineUserId, upcomingReservationsText } from '@/lib/server/notifications';
 import { listTransfers, respondTransfer } from '@/lib/server/transfers';
 import { formatJstRange } from '@/lib/datetime';
@@ -14,6 +17,8 @@ const HELP_TEXT = [
   '・「予約」… 今後の自分の予約を表示',
   '・「譲渡」… 回答待ちの譲渡依頼を表示',
   '・「解除」… LINE 連携を解除',
+  '・「送迎 12/20 15:00 駅まで」… 家族に送迎を依頼',
+  '・「送迎一覧」… 募集中・担当決定済みの送迎を表示',
 ].join('\n');
 
 /**
@@ -45,6 +50,12 @@ export async function POST(request: NextRequest) {
 }
 
 async function handleEvent(event: any) {
+  // 家族のグループ LINE（グループ / 複数人トーク）からのイベント
+  if (event.source?.type === 'group' || event.source?.type === 'room') {
+    await handleGroupEvent(event);
+    return;
+  }
+
   const lineUserId: string | undefined = event.source?.userId;
   const replyToken: string = event.replyToken;
   if (!lineUserId) return;
@@ -67,7 +78,7 @@ async function handleEvent(event: any) {
       return;
 
     case 'postback':
-      await handlePostback(lineUserId, replyToken, String(event.postback?.data || ''));
+      await handlePostback(lineUserId, replyToken, String(event.postback?.data || ''), event.postback?.params?.datetime);
       return;
   }
 }
@@ -83,6 +94,16 @@ async function handleText(lineUserId: string, replyToken: string, text: string) 
   const profile = await findProfileByLineUserId(lineUserId);
   if (!profile) {
     await replyLine(replyToken, [textMessage('まだアカウントが連携されていません。\nアプリの「設定・管理」→「LINE 連携」で表示される6桁のコードを送信してください。')]);
+    return;
+  }
+
+  if (/^送迎/.test(text)) {
+    const group = profile.group_id ? { id: profile.group_id as string, ...((await adminDb.collection('groups').doc(profile.group_id).get()).data() || {}) } : null;
+    if (!group) {
+      await replyLine(replyToken, [textMessage('グループに所属していないため、送迎を依頼できません。')]);
+      return;
+    }
+    await handleRideCommand({ text, replyToken, group, lineUserId, inGroup: false, profile });
     return;
   }
 
@@ -147,10 +168,22 @@ async function replyPendingTransfers(uid: string, replyToken: string) {
   );
 }
 
-async function handlePostback(lineUserId: string, replyToken: string, data: string) {
+async function handlePostback(lineUserId: string, replyToken: string, data: string, datetime?: string) {
   const params = new URLSearchParams(data);
   const action = params.get('action');
   const id = params.get('id') || '';
+  if (action?.startsWith('ride_')) {
+    const profile = await findProfileByLineUserId(lineUserId);
+    const group = profile?.group_id
+      ? { id: profile.group_id as string, ...((await adminDb.collection('groups').doc(profile.group_id).get()).data() || {}) }
+      : null;
+    if (!group) {
+      await replyLine(replyToken, [textMessage('アカウントが連携されていないため、この操作はできません。')]);
+      return;
+    }
+    await handleRidePostback({ action, id, datetime, replyToken, group, lineUserId, inGroup: false });
+    return;
+  }
   if (action !== 'transfer_accept' && action !== 'transfer_decline') return;
 
   const profile = await findProfileByLineUserId(lineUserId);
@@ -168,5 +201,257 @@ async function handlePostback(lineUserId: string, replyToken: string, data: stri
   } catch (e) {
     const msg = e instanceof HttpError ? e.message : '処理中にエラーが発生しました。アプリから操作してください。';
     await replyLine(replyToken, [textMessage(`⚠️ ${msg}`)]);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 家族のグループ LINE
+// ---------------------------------------------------------------------------
+
+type GroupDoc = { id: string; [key: string]: any };
+
+const GROUP_HELP: Notice = {
+  emoji: '📖',
+  title: 'グループでの使い方',
+  accent: 'blue',
+  rows: [
+    ['送迎', '「送迎 12/20 15:00 駅まで」で依頼'],
+    ['日時を選ぶ', '「送迎」とだけ送ると日時選択ボタン'],
+    ['送迎一覧', '募集中・担当決定済みの送迎'],
+    ['ヘルプ', 'この使い方を表示'],
+  ],
+  note: '予約・リマインド・譲渡などの通知もこのグループに届きます。引き受け・承諾ボタンは、アプリで LINE 連携したメンバーが押せます。',
+};
+
+const linkInstruction = (): Notice => ({
+  emoji: '🚗',
+  title: 'ファミリーカーシェアです',
+  accent: 'blue',
+  lead: 'このグループを家族の車共有グループと連携すると、予約や送迎依頼の通知がここに届きます。',
+  rows: [['連携方法', 'アプリの「設定・管理」→「家族のグループ LINE」に表示される「連携 ABC123」をこのグループに送信']],
+  actions: openAppNoticeAction('アプリを開く', '/login'),
+});
+
+const replyNotice = (replyToken: string, notice: Notice, group?: GroupDoc | null) =>
+  replyLine(replyToken, renderNotice(notice, normalizeStyle(group?.line_message_style)));
+
+async function handleGroupEvent(event: any) {
+  const lineGroupId: string = event.source.groupId || event.source.roomId;
+  const lineUserId: string | undefined = event.source.userId;
+  const replyToken: string = event.replyToken;
+  if (!lineGroupId) return;
+
+  if (event.type === 'join') {
+    await replyNotice(replyToken, linkInstruction());
+    return;
+  }
+  if (event.type === 'leave') {
+    const group = await findGroupByLineGroupId(lineGroupId);
+    if (group) await adminDb.collection('groups').doc(group.id).update({ line_group_id: FieldValue.delete() });
+    return;
+  }
+
+  if (event.type === 'message' && event.message?.type === 'text') {
+    const text = String(event.message.text).trim().replace(/[０-９Ａ-Ｚａ-ｚ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+
+    // グループ連携: 「連携 ABC123」（ABC123 はアプリのグループ招待コード）
+    const linkMatch = text.match(/^(?:グループ)?連携\s*([A-Za-z0-9]{6})$/);
+    if (linkMatch) {
+      await linkGroup(lineGroupId, linkMatch[1].toUpperCase(), replyToken);
+      return;
+    }
+
+    // それ以外のコマンドは連携済みのグループのみ。家族の会話には反応しない
+    const isCommand = /^(送迎|ヘルプ|使い方|help)/i.test(text);
+    if (!isCommand) return;
+    const group = await findGroupByLineGroupId(lineGroupId);
+    if (!group) {
+      await replyNotice(replyToken, linkInstruction());
+      return;
+    }
+    if (/^(ヘルプ|使い方|help)/i.test(text)) {
+      await replyNotice(replyToken, GROUP_HELP, group);
+      return;
+    }
+    const profile = lineUserId ? await findProfileByLineUserId(lineUserId) : null;
+    await handleRideCommand({ text, replyToken, group, lineUserId, lineGroupId, inGroup: true, profile });
+    return;
+  }
+
+  if (event.type === 'postback' && lineUserId) {
+    const params = new URLSearchParams(String(event.postback?.data || ''));
+    const action = params.get('action') || '';
+    const id = params.get('id') || '';
+    if (action.startsWith('transfer_')) {
+      // 譲渡の承諾・お断り（回答者本人のみ。本人確認は LINE 連携で行う）
+      await handlePostback(lineUserId, replyToken, String(event.postback?.data || ''));
+      return;
+    }
+    if (!action.startsWith('ride_')) return;
+    const group = await findGroupByLineGroupId(lineGroupId);
+    if (!group) {
+      await replyNotice(replyToken, linkInstruction());
+      return;
+    }
+    await handleRidePostback({ action, id, datetime: event.postback?.params?.datetime, replyToken, group, lineUserId, lineGroupId, inGroup: true });
+  }
+}
+
+async function linkGroup(lineGroupId: string, inviteCode: string, replyToken: string) {
+  const snap = await adminDb.collection('groups').where('invite_code', '==', inviteCode).limit(1).get();
+  if (snap.empty) {
+    await replyLine(replyToken, [textMessage('⚠️ 連携コードが見つかりません。アプリの「設定・管理」→「家族のグループ LINE」に表示されている文言をそのまま送信してください。')]);
+    return;
+  }
+  const groupDoc = snap.docs[0];
+  // 同じ LINE グループが別のグループに連携されていれば解除（1 LINE グループ = 1 家族グループ）
+  const others = await adminDb.collection('groups').where('line_group_id', '==', lineGroupId).get();
+  await Promise.all(others.docs.filter((d) => d.id !== groupDoc.id).map((d) => d.ref.update({ line_group_id: FieldValue.delete() })));
+  await groupDoc.ref.update({ line_group_id: lineGroupId, line_group_linked_at: FieldValue.serverTimestamp() });
+
+  const group = { id: groupDoc.id, ...groupDoc.data() };
+  await replyNotice(
+    replyToken,
+    {
+      ...GROUP_HELP,
+      emoji: '✅',
+      title: `「${groupDoc.data().name || 'ファミリー'}」と連携しました`,
+      accent: 'green',
+      lead: 'これからは予約・リマインド・譲渡・送迎依頼の通知がこのグループにも届きます。',
+    },
+    group
+  );
+}
+
+/** 日時を選んで送迎を依頼するカード */
+function ridePickerNotice(): Notice {
+  const now = new Date();
+  const next = new Date(Math.ceil(now.getTime() / 3600000) * 3600000);
+  const fmt = (d: Date) => `${toJstYmd(d)}T${toJstHm(d)}`;
+  return {
+    emoji: '🙋',
+    title: '送迎を依頼する',
+    accent: 'teal',
+    lead: '下のボタンから送迎してほしい日時を選んでください。',
+    rows: [['文字で依頼', '「送迎 12/20 15:00 駅まで」'], ['今日・明日', '「送迎 明日 7時半 学校」']],
+    actions: [
+      {
+        label: '日時を選んで依頼',
+        data: 'action=ride_new',
+        datetime: { initial: fmt(next), min: fmt(now), max: fmt(new Date(now.getTime() + 180 * 86400000)) },
+        primary: true,
+      },
+    ],
+  };
+}
+
+async function requesterOf(lineUserId: string | undefined, lineGroupId: string | undefined, group: GroupDoc, profile: any) {
+  if (profile && profile.group_id === group.id) return { name: profile.name || 'メンバー', uid: profile.uid, line_user_id: lineUserId || null };
+  const name = lineUserId && lineGroupId ? await getLineGroupMemberName(lineGroupId, lineUserId) : null;
+  return { name: name || 'メンバー', uid: null, line_user_id: lineUserId || null };
+}
+
+async function handleRideCommand(p: {
+  text: string;
+  replyToken: string;
+  group: GroupDoc;
+  lineUserId?: string;
+  lineGroupId?: string;
+  inGroup: boolean;
+  profile: any;
+}) {
+  const { text, replyToken, group } = p;
+  const style = normalizeStyle(p.inGroup ? group.line_message_style : p.profile?.line_message_style);
+
+  if (/^送迎(一覧|状況|リスト)/.test(text)) {
+    const rides = (await listRides(group.id)).filter((r) => new Date(r.pickup_at).getTime() > Date.now() - 3600000).slice(0, 10);
+    if (rides.length === 0) {
+      await replyLine(replyToken, [textMessage('📭 予定されている送迎依頼はありません。\n「送迎 12/20 15:00 駅まで」のように送ると依頼できます。')]);
+      return;
+    }
+    const notices = rides.map((r) => rideNotice(r));
+    await replyLine(
+      replyToken,
+      style === 'text' ? notices.slice(0, 2).flatMap((n) => renderNotice(n, 'text')) : [noticesToCarousel(notices, `送迎依頼 ${rides.length}件`)]
+    );
+    return;
+  }
+
+  const parsed = parseRideText(text);
+  if (!parsed) {
+    // グループでは「送迎ありがとう」などの会話に反応しないよう、コマンドそのものの時だけ案内する
+    const isBareCommand = /^送迎(を?依頼)?(お願い(します)?)?[!！。]?$/.test(text);
+    if (p.inGroup && !isBareCommand) return;
+    await replyLine(replyToken, renderNotice(ridePickerNotice(), style));
+    return;
+  }
+  await createRideFromLine({ ...p, pickupAt: parsed.pickupAt, note: parsed.note });
+}
+
+async function createRideFromLine(p: {
+  replyToken: string;
+  group: GroupDoc;
+  lineUserId?: string;
+  lineGroupId?: string;
+  inGroup: boolean;
+  profile: any;
+  pickupAt: Date;
+  note?: string;
+}) {
+  try {
+    const requester = await requesterOf(p.lineUserId, p.lineGroupId, p.group, p.profile);
+    await createRide({ groupId: p.group.id, pickupAt: p.pickupAt, note: p.note, requester, source: 'line' });
+    // グループには作成時のカードがプッシュで届くため、個別トークのときだけ返信する
+    if (!p.inGroup) await replyLine(p.replyToken, [textMessage('✅ 送迎依頼を家族に送信しました。担当が決まったらお知らせします。')]);
+  } catch (e) {
+    const msg = e instanceof HttpError ? e.message : '送迎依頼の作成に失敗しました。';
+    await replyLine(p.replyToken, [textMessage(`⚠️ ${msg}`)]);
+  }
+}
+
+async function handleRidePostback(p: {
+  action: string;
+  id: string;
+  datetime?: string;
+  replyToken: string;
+  group: GroupDoc;
+  lineUserId?: string;
+  lineGroupId?: string;
+  inGroup: boolean;
+}) {
+  const profile = p.lineUserId ? await findProfileByLineUserId(p.lineUserId) : null;
+  const member = profile && profile.group_id === p.group.id ? profile : null;
+
+  try {
+    switch (p.action) {
+      case 'ride_new': {
+        if (!p.datetime) return;
+        // LINE の日時選択はタイムゾーンなし（日本時間）で届く
+        await createRideFromLine({ ...p, profile, pickupAt: new Date(`${p.datetime}:00+09:00`) });
+        return;
+      }
+      case 'ride_assign':
+        if (!member) throw new HttpError(403, '引き受けるには、アプリの「設定・管理」→「LINE 連携」で LINE とアカウントを連携してください。');
+        await assignRide({ rideId: p.id, uid: member.uid, groupId: p.group.id });
+        if (!p.inGroup) await replyLine(p.replyToken, [textMessage('✅ 送迎を引き受けました。車の予約はアプリから追加できます。')]);
+        return;
+      case 'ride_unassign':
+        if (!member) throw new HttpError(403, 'アカウントが連携されていないため、この操作はできません。');
+        await unassignRide({ rideId: p.id, uid: member.uid });
+        if (!p.inGroup) await replyLine(p.replyToken, [textMessage('担当を辞退しました。家族に再募集をお知らせしました。')]);
+        return;
+      case 'ride_cancel': {
+        const rideSnap = await adminDb.collection('ride_requests').doc(p.id || '-').get();
+        const isRequester = !!p.lineUserId && rideSnap.data()?.requester?.line_user_id === p.lineUserId;
+        if (!isRequester && !member) throw new HttpError(403, '依頼した本人か、LINE 連携済みのメンバーのみ取り消せます。');
+        const actorName = member?.name || rideSnap.data()?.requester?.name || 'メンバー';
+        await cancelRide({ rideId: p.id, groupId: p.group.id, uid: member?.uid || null, lineUserId: p.lineUserId, actorName });
+        if (!p.inGroup) await replyLine(p.replyToken, [textMessage('送迎依頼を取り消しました。')]);
+        return;
+      }
+    }
+  } catch (e) {
+    const msg = e instanceof HttpError ? e.message : '処理中にエラーが発生しました。アプリから操作してください。';
+    await replyLine(p.replyToken, [textMessage(`⚠️ ${msg}`)]);
   }
 }

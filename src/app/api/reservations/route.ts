@@ -8,7 +8,7 @@ import {
   describeRange,
   type TimeRange,
 } from '@/lib/server/reservations';
-import { notifyNewReservation } from '@/lib/server/notifications';
+import { notifyNewReservation, notifyReservationChanged } from '@/lib/server/notifications';
 import { cancelTransfersForReservations } from '@/lib/server/transfers';
 import { formatCalendarTemplate, generateGoogleCalendarUrl } from '@/lib/utils';
 import {
@@ -229,6 +229,18 @@ export async function PUT(request: NextRequest) {
       updated_at: FieldValue.serverTimestamp(),
     });
 
+    // 家族のグループ LINE へ変更を共有（失敗しても更新は成功扱い）
+    if (timeChanged || vehicle.id !== current.vehicle_id) {
+      await notifyReservationChanged({
+        groupId: ctx.groupId,
+        kind: 'updated',
+        userName: ctx.name,
+        vehicleName: vehicle.name,
+        range,
+        previous: { start: current.start_time.toDate(), end: current.end_time.toDate() },
+      }).catch((e) => console.error('予約変更の通知エラー:', e));
+    }
+
     return NextResponse.json({ success: true });
   } catch (error) {
     return errorResponse(error, '予約更新エラー');
@@ -267,6 +279,25 @@ export async function DELETE(request: NextRequest) {
     refs.forEach((r) => batch.delete(r));
     await batch.commit();
     await cancelTransfersForReservations(refs.map((r) => r.id));
+
+    // 送迎で確保した予約なら、送迎依頼から車両の紐付けを外す
+    if (target.ride_id) {
+      await adminDb
+        .collection('ride_requests')
+        .doc(target.ride_id)
+        .update({ reservation_id: null, vehicle_id: null, vehicle_name: '' })
+        .catch(() => {});
+    }
+
+    const vehicleSnap = await adminDb.collection('vehicles').doc(target.vehicle_id).get();
+    await notifyReservationChanged({
+      groupId: ctx.groupId,
+      kind: 'deleted',
+      userName: ctx.name,
+      vehicleName: (vehicleSnap.data()?.name as string) || '車両',
+      range: { start: target.start_time.toDate(), end: target.end_time.toDate() },
+      count: refs.length,
+    }).catch((e) => console.error('予約取消の通知エラー:', e));
 
     return NextResponse.json({ success: true, data: { deleted: refs.length } });
   } catch (error) {

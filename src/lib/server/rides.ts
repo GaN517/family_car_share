@@ -1,0 +1,371 @@
+import { adminDb, FieldValue, Timestamp } from '@/lib/firebase-admin';
+import { formatJstDate, toJstHm, toJstYmd } from '@/lib/datetime';
+import { HttpError } from './auth';
+import { findConflicts, getGroupMembers, getGroupVehicle, loadVehicleReservations } from './reservations';
+import { notifyGroup, notifyUsers, openAppNoticeAction } from './line';
+import type { Notice, NoticeAction } from './line-cards';
+
+/**
+ * 送迎依頼（マッチング）
+ *
+ * 1. 家族のグループ LINE（またはアプリ）から「◯月◯日◯時に送迎してほしい」と依頼する
+ * 2. グループ LINE にカードが届き、アプリのアカウントを持つメンバーが「引き受ける」で担当登録（アサイン）
+ * 3. アプリから引き受けた場合は、車両を選んでそのまま予約を確保することもできる
+ *
+ * ride_requests はサーバー（Admin SDK）経由でのみ読み書きします。
+ */
+
+export type RideStatus = 'open' | 'assigned' | 'cancelled';
+
+export interface RideRequester {
+  name: string;
+  uid?: string | null;
+  line_user_id?: string | null;
+}
+
+export interface RideDoc {
+  group_id: string;
+  pickup_at: FirebaseFirestore.Timestamp;
+  pickup_place: string;
+  destination: string;
+  note: string;
+  status: RideStatus;
+  requester: RideRequester;
+  assignee_uid: string | null;
+  assignee_name: string;
+  vehicle_id: string | null;
+  vehicle_name: string;
+  reservation_id: string | null;
+  source: 'line' | 'app';
+  created_at: FirebaseFirestore.FieldValue | FirebaseFirestore.Timestamp;
+  assigned_at?: FirebaseFirestore.FieldValue | FirebaseFirestore.Timestamp | null;
+}
+
+export interface RideView {
+  id: string;
+  pickup_at: string;
+  pickup_place: string;
+  destination: string;
+  note: string;
+  status: RideStatus;
+  requester_name: string;
+  requester_uid: string | null;
+  assignee_uid: string | null;
+  assignee_name: string;
+  vehicle_id: string | null;
+  vehicle_name: string;
+  reservation_id: string | null;
+  source: 'line' | 'app';
+}
+
+const ridesCol = () => adminDb.collection('ride_requests');
+const clean = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
+
+/** 依頼から「完了扱い」にするまでの猶予（送迎時刻の何時間後まで一覧に残すか） */
+const KEEP_AFTER_MS = 6 * 60 * 60 * 1000;
+
+export const describeRideTime = (d: Date) => `${formatJstDate(d)} ${toJstHm(d)}`;
+
+const serialize = (id: string, r: RideDoc): RideView => ({
+  id,
+  pickup_at: r.pickup_at.toDate().toISOString(),
+  pickup_place: r.pickup_place || '',
+  destination: r.destination || '',
+  note: r.note || '',
+  status: r.status,
+  requester_name: r.requester?.name || 'メンバー',
+  requester_uid: r.requester?.uid || null,
+  assignee_uid: r.assignee_uid || null,
+  assignee_name: r.assignee_name || '',
+  vehicle_id: r.vehicle_id || null,
+  vehicle_name: r.vehicle_name || '',
+  reservation_id: r.reservation_id || null,
+  source: r.source,
+});
+
+const rideRows = (r: RideView): [string, string][] => {
+  const rows: [string, string][] = [
+    ['日時', describeRideTime(new Date(r.pickup_at))],
+    ['依頼者', `${r.requester_name}さん`],
+  ];
+  if (r.pickup_place) rows.push(['迎え先', r.pickup_place]);
+  if (r.destination) rows.push(['行き先', r.destination]);
+  if (r.assignee_name) rows.push(['担当', `${r.assignee_name}さん`]);
+  if (r.vehicle_name) rows.push(['車両', r.vehicle_name]);
+  return rows;
+};
+
+/** 送迎依頼の LINE カード（状態に応じたボタン付き） */
+export function rideNotice(r: RideView, overrides: Partial<Notice> = {}): Notice {
+  const actions: NoticeAction[] = [];
+  if (r.status === 'open') {
+    actions.push({ label: '引き受ける', data: `action=ride_assign&id=${r.id}`, displayText: '送迎を引き受けます', primary: true });
+    actions.push({ label: '依頼を取り消す', data: `action=ride_cancel&id=${r.id}`, displayText: '送迎依頼を取り消します' });
+  } else if (r.status === 'assigned') {
+    actions.push({ label: '担当を辞退する', data: `action=ride_unassign&id=${r.id}`, displayText: '担当を辞退します' });
+  }
+  actions.push(...openAppNoticeAction('アプリで開く', '/?view=rides'));
+
+  return {
+    emoji: r.status === 'assigned' ? '✅' : r.status === 'cancelled' ? '↩️' : '🙋',
+    title: r.status === 'assigned' ? '送迎の担当が決まりました' : r.status === 'cancelled' ? '送迎依頼が取り消されました' : '送迎の依頼',
+    accent: r.status === 'assigned' ? 'green' : r.status === 'cancelled' ? 'gray' : 'teal',
+    rows: rideRows(r),
+    note: r.note ? `「${r.note}」` : undefined,
+    actions: r.status === 'cancelled' ? [] : actions,
+    ...overrides,
+  };
+}
+
+/** グループのメンバー（依頼者・操作した本人を除く）とグループ LINE へ送迎の通知 */
+async function broadcastRide(groupId: string, r: RideView, notice: Notice, excludeUids: (string | null | undefined)[]) {
+  const members = await getGroupMembers(groupId);
+  const exclude = new Set(excludeUids.filter(Boolean));
+  const targets = members.map((m) => m.uid).filter((uid) => !exclude.has(uid));
+  await Promise.all([
+    targets.length ? notifyUsers(targets, 'ride', notice) : Promise.resolve(),
+    notifyGroup(groupId, 'ride', notice),
+  ]);
+}
+
+async function loadRide(id: string) {
+  const snap = await ridesCol().doc(id || '-').get();
+  if (!snap.exists) throw new HttpError(404, '送迎依頼が見つかりません。');
+  return { ref: snap.ref, ride: snap.data() as RideDoc };
+}
+
+async function profileName(uid: string) {
+  const snap = await adminDb.collection('profiles').doc(uid).get();
+  return (snap.data()?.name as string) || 'メンバー';
+}
+
+/** 送迎依頼を作成します（LINE / アプリ共通） */
+export async function createRide(input: {
+  groupId: string;
+  pickupAt: Date;
+  pickupPlace?: string;
+  destination?: string;
+  note?: string;
+  requester: RideRequester;
+  source: 'line' | 'app';
+}): Promise<RideView> {
+  if (isNaN(input.pickupAt.getTime())) throw new HttpError(400, '送迎の日時が正しくありません。');
+  if (input.pickupAt.getTime() < Date.now() - 10 * 60 * 1000) {
+    throw new HttpError(400, '過去の日時は指定できません。');
+  }
+  const ref = ridesCol().doc();
+  const doc: RideDoc = {
+    group_id: input.groupId,
+    pickup_at: Timestamp.fromDate(input.pickupAt),
+    pickup_place: clean(input.pickupPlace, 60),
+    destination: clean(input.destination, 60),
+    note: clean(input.note, 200),
+    status: 'open',
+    requester: {
+      name: clean(input.requester.name, 40) || 'メンバー',
+      uid: input.requester.uid || null,
+      line_user_id: input.requester.line_user_id || null,
+    },
+    assignee_uid: null,
+    assignee_name: '',
+    vehicle_id: null,
+    vehicle_name: '',
+    reservation_id: null,
+    source: input.source,
+    created_at: FieldValue.serverTimestamp(),
+    assigned_at: null,
+  };
+  await ref.set(doc);
+  const view = serialize(ref.id, doc);
+  await broadcastRide(input.groupId, view, rideNotice(view, { lead: `${view.requester_name}さんから送迎の依頼です。対応できる人は「引き受ける」を押してください。` }), [
+    doc.requester.uid,
+  ]);
+  return view;
+}
+
+/**
+ * 送迎を引き受けます（アサイン登録）。
+ * vehicleId を指定すると、その車両を送迎時刻から durationMinutes 分だけ予約します。
+ */
+export async function assignRide(params: {
+  rideId: string;
+  uid: string;
+  groupId: string;
+  vehicleId?: string | null;
+  durationMinutes?: number;
+}): Promise<RideView> {
+  const { ref, ride } = await loadRide(params.rideId);
+  if (ride.group_id !== params.groupId) throw new HttpError(403, '別のグループの送迎依頼です。');
+  if (ride.status === 'cancelled') throw new HttpError(409, 'この送迎依頼は取り消されています。');
+  if (ride.status === 'assigned') {
+    throw new HttpError(409, ride.assignee_uid === params.uid ? 'すでにあなたが担当しています。' : `すでに${ride.assignee_name}さんが担当しています。`);
+  }
+
+  const name = await profileName(params.uid);
+
+  // 車両の確保（任意）
+  let vehicle: { id: string; name: string } | null = null;
+  let reservationRef: FirebaseFirestore.DocumentReference | null = null;
+  let range: { start: Date; end: Date } | null = null;
+  if (params.vehicleId) {
+    vehicle = await getGroupVehicle(params.vehicleId, params.groupId);
+    const minutes = Math.min(Math.max(Math.round(params.durationMinutes || 60), 15), 24 * 60);
+    // 迎えに行く移動時間を見込み、送迎時刻の30分前から確保
+    const start = new Date(ride.pickup_at.toMillis() - 30 * 60 * 1000);
+    range = { start, end: new Date(start.getTime() + minutes * 60 * 1000) };
+    const existing = await loadVehicleReservations(vehicle.id);
+    if (findConflicts(existing, [range]).length > 0) {
+      throw new HttpError(409, `${vehicle.name}はその時間帯にすでに予約が入っています。別の車両を選ぶか、車両なしで引き受けてください。`);
+    }
+    reservationRef = adminDb.collection('reservations').doc();
+  }
+
+  await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const current = snap.data() as RideDoc;
+    if (current.status !== 'open') throw new HttpError(409, 'ほかのメンバーが先に引き受けました。');
+    if (reservationRef && vehicle && range) {
+      tx.set(reservationRef, {
+        vehicle_id: vehicle.id,
+        user_id: params.uid,
+        start_time: Timestamp.fromDate(range.start),
+        end_time: Timestamp.fromDate(range.end),
+        invited_emails: [],
+        destination: ride.destination || ride.pickup_place || '',
+        purpose: `送迎（${ride.requester?.name || 'メンバー'}さん）`,
+        series_id: null,
+        recurrence_text: null,
+        ride_id: ref.id,
+        created_at: FieldValue.serverTimestamp(),
+      });
+    }
+    tx.update(ref, {
+      status: 'assigned',
+      assignee_uid: params.uid,
+      assignee_name: name,
+      vehicle_id: vehicle?.id || null,
+      vehicle_name: vehicle?.name || '',
+      reservation_id: reservationRef?.id || null,
+      assigned_at: FieldValue.serverTimestamp(),
+    });
+  });
+
+  const view = serialize(ref.id, {
+    ...ride,
+    status: 'assigned',
+    assignee_uid: params.uid,
+    assignee_name: name,
+    vehicle_id: vehicle?.id || null,
+    vehicle_name: vehicle?.name || '',
+    reservation_id: reservationRef?.id || null,
+  });
+  await broadcastRide(params.groupId, view, rideNotice(view, { lead: `${name}さんが送迎を引き受けました。` }), [params.uid]);
+  return view;
+}
+
+/** 担当を辞退して、依頼を「募集中」に戻します（担当者のみ） */
+export async function unassignRide(params: { rideId: string; uid: string }): Promise<RideView> {
+  const { ref, ride } = await loadRide(params.rideId);
+  if (ride.status !== 'assigned') throw new HttpError(409, 'この送迎依頼は担当者が決まっていません。');
+  if (ride.assignee_uid !== params.uid) throw new HttpError(403, '担当者本人のみ辞退できます。');
+
+  const batch = adminDb.batch();
+  if (ride.reservation_id) batch.delete(adminDb.collection('reservations').doc(ride.reservation_id));
+  batch.update(ref, {
+    status: 'open',
+    assignee_uid: null,
+    assignee_name: '',
+    vehicle_id: null,
+    vehicle_name: '',
+    reservation_id: null,
+    assigned_at: null,
+  });
+  await batch.commit();
+
+  const prevName = ride.assignee_name;
+  const view = serialize(ref.id, { ...ride, status: 'open', assignee_uid: null, assignee_name: '', vehicle_id: null, vehicle_name: '', reservation_id: null });
+  await broadcastRide(
+    ride.group_id,
+    view,
+    rideNotice(view, { emoji: '🙏', title: '送迎の担当者を再募集しています', accent: 'orange', lead: `${prevName}さんが担当を辞退しました。対応できる人は「引き受ける」を押してください。` }),
+    [params.uid]
+  );
+  return view;
+}
+
+/**
+ * 送迎依頼を取り消します。
+ * 依頼者本人（アプリ / LINE）か、同じグループのアカウント保持者が取り消せます。
+ */
+export async function cancelRide(params: { rideId: string; groupId: string; actorName: string; uid?: string | null; lineUserId?: string | null }) {
+  const { ref, ride } = await loadRide(params.rideId);
+  if (ride.group_id !== params.groupId) throw new HttpError(403, '別のグループの送迎依頼です。');
+  if (ride.status === 'cancelled') throw new HttpError(409, 'この送迎依頼はすでに取り消されています。');
+
+  const batch = adminDb.batch();
+  if (ride.reservation_id) batch.delete(adminDb.collection('reservations').doc(ride.reservation_id));
+  batch.update(ref, { status: 'cancelled', cancelled_at: FieldValue.serverTimestamp() });
+  await batch.commit();
+
+  const view = serialize(ref.id, { ...ride, status: 'cancelled' });
+  await broadcastRide(ride.group_id, view, rideNotice(view, { lead: `${params.actorName}さんが送迎依頼を取り消しました。` }), [params.uid]);
+  return view;
+}
+
+/** グループの送迎依頼一覧（取り消し済みを除く、送迎時刻の6時間後まで表示） */
+export async function listRides(groupId: string): Promise<RideView[]> {
+  const snap = await ridesCol().where('group_id', '==', groupId).get();
+  const cutoff = Date.now() - KEEP_AFTER_MS;
+  return snap.docs
+    .map((d) => serialize(d.id, d.data() as RideDoc))
+    .filter((r) => r.status !== 'cancelled' && new Date(r.pickup_at).getTime() >= cutoff)
+    .sort((a, b) => a.pickup_at.localeCompare(b.pickup_at));
+}
+
+/** LINE のグループ ID から、連携されているアプリのグループを探します */
+export async function findGroupByLineGroupId(lineGroupId: string) {
+  const snap = await adminDb.collection('groups').where('line_group_id', '==', lineGroupId).limit(1).get();
+  if (snap.empty) return null;
+  return { id: snap.docs[0].id, ...(snap.docs[0].data() as Record<string, any>) };
+}
+
+/**
+ * 「送迎 12/20 15:00 駅まで」「送迎依頼 12月20日 15時 塾」のような文から日時とメモを取り出します（JST）。
+ * 日付を省略した場合は今日（時刻を過ぎていれば明日）とみなします。
+ */
+export function parseRideText(text: string, now = new Date()): { pickupAt: Date; note: string } | null {
+  const body = text
+    .replace(/[０-９：／]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/^\s*送迎(依頼)?(お願い(します)?)?\s*/, '')
+    .trim();
+  const m = body.match(
+    /^(?:(今日|明日|あした|あさって)|(\d{1,2})\s*[\/月]\s*(\d{1,2})\s*日?)?\s*(?:\([^)]*\)|（[^）]*）)?\s*(\d{1,2})\s*(?::|時)\s*(\d{1,2}|半)?\s*分?\s*([\s\S]*)$/
+  );
+  if (!m) return null;
+  const [, rel, mon, day, hh, mm, rest] = m;
+  const hour = Number(hh);
+  const minute = mm === '半' ? 30 : Number(mm || 0);
+  if (hour > 23 || minute > 59) return null;
+
+  const today = toJstYmd(now);
+  const [y] = today.split('-').map(Number);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hm = `${pad(hour)}:${pad(minute)}`;
+  const at = (ymd: string) => new Date(`${ymd}T${hm}:00+09:00`);
+  const addDays = (n: number) => toJstYmd(new Date(at(today).getTime() + n * 86400000));
+
+  let pickupAt: Date;
+  if (mon && day) {
+    let candidate = at(`${y}-${pad(Number(mon))}-${pad(Number(day))}`);
+    if (isNaN(candidate.getTime())) return null;
+    // すでに過ぎた日付なら来年とみなす
+    if (candidate.getTime() < now.getTime() - 24 * 3600 * 1000) candidate = at(`${y + 1}-${pad(Number(mon))}-${pad(Number(day))}`);
+    pickupAt = candidate;
+  } else if (rel) {
+    pickupAt = at(addDays(rel === '今日' ? 0 : rel === 'あさって' ? 2 : 1));
+  } else {
+    pickupAt = at(today);
+    if (pickupAt.getTime() < now.getTime()) pickupAt = at(addDays(1));
+  }
+  return { pickupAt, note: (rest || '').replace(/^[\s、,。]+/, '').trim() };
+}

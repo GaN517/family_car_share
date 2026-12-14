@@ -36,7 +36,7 @@ function VehicleChip({ vehicle }: { vehicle?: Vehicle }) {
   if (!vehicle) return null;
   const c = vehicleColor(vehicle.color);
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-bold ${c.soft} ${c.text}`}>
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold ${c.soft} ${c.text}`}>
       <span className={`h-1.5 w-1.5 rounded-full ${c.dot}`} />
       {vehicle.name}
     </span>
@@ -104,14 +104,14 @@ export default function NextUp({ reservations, vehicles, currentUserId, now, onJ
         className="glass block w-full overflow-hidden rounded-[30px] p-5 text-left"
       >
         <div className="flex items-center justify-between">
-          <span className="text-[13px] font-bold text-slate-500">次の予約</span>
+          <span className="text-[13px] font-semibold text-slate-500">次の予約</span>
           <AnimatePresence mode="popLayout" initial={false}>
             {next && (
               <motion.span
                 key={`cd-${next.id}-${formatDuration(t(next.start_time) - now)}`}
                 {...swap}
                 data-testid="next-up-countdown"
-                className="rounded-full bg-accent/10 px-2.5 py-1 text-[12px] font-bold text-accent tabular-nums"
+                className="rounded-full bg-accent/10 px-2.5 py-1 text-[12px] font-semibold text-accent tabular-nums"
               >
                 あと {formatDuration(t(next.start_time) - now)}
               </motion.span>
@@ -125,10 +125,10 @@ export default function NextUp({ reservations, vehicles, currentUserId, now, onJ
               <div className="flex items-center gap-3">
                 <Avatar name={next.profiles?.name || '?'} seed={next.user_id} size={52} />
                 <div className="min-w-0">
-                  <div data-testid="next-up-name" className="truncate text-[24px] font-extrabold leading-tight tracking-tight text-ink">
+                  <div data-testid="next-up-name" className="truncate text-[24px] font-bold leading-tight tracking-tight text-ink">
                     {next.profiles?.name || '不明なユーザー'}
                     {next.user_id === currentUserId && (
-                      <span className="ml-2 align-middle rounded-full bg-ink px-2 py-0.5 text-[11px] font-bold text-white">自分</span>
+                      <span className="ml-2 align-middle rounded-full bg-ink px-2 py-0.5 text-[12px] font-semibold text-white">自分</span>
                     )}
                   </div>
                   {(multiVehicle || next.destination) && (
@@ -150,7 +150,7 @@ export default function NextUp({ reservations, vehicles, currentUserId, now, onJ
                   data-testid="next-up-time"
                   className={`${
                     toJstYmd(next.start_time) === toJstYmd(next.end_time) ? 'text-[34px]' : 'text-[26px]'
-                  } font-extrabold leading-none tracking-tight text-ink tabular-nums`}
+                  } font-bold leading-none tracking-tight text-ink tabular-nums`}
                 >
                   {timeRange(next)}
                 </span>
@@ -158,7 +158,7 @@ export default function NextUp({ reservations, vehicles, currentUserId, now, onJ
             </motion.div>
           ) : (
             <motion.div key="none" {...swap} className="mt-3 flex items-center justify-between">
-              <span data-testid="next-up-empty" className="text-[22px] font-extrabold text-slate-400">
+              <span data-testid="next-up-empty" className="text-[22px] font-bold text-slate-400">
                 予約はありません
               </span>
               <span className="flex h-11 w-11 items-center justify-center rounded-full bg-accent text-white">
@@ -188,20 +188,20 @@ export default function NextUp({ reservations, vehicles, currentUserId, now, onJ
           {mine ? <User className="h-5 w-5" /> : <CalendarClock className="h-5 w-5" />}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-[12px] font-bold text-slate-500">あなたの次の予約</div>
+          <div className="text-[12px] font-semibold text-slate-500">あなたの次の予約</div>
           <AnimatePresence mode="popLayout" initial={false}>
             {mine ? (
               <motion.div key={mine.id} {...swap} className="flex flex-wrap items-baseline gap-x-2">
-                <span data-testid="my-next-time" className="text-[20px] font-extrabold tracking-tight text-ink tabular-nums">
+                <span data-testid="my-next-time" className="text-[20px] font-bold tracking-tight text-ink tabular-nums">
                   {relativeDayLabel(mine.start_time, now)} {timeRange(mine)}
                 </span>
-                <span className={`text-[12px] font-bold tabular-nums ${mineOngoing ? 'text-rose-500' : 'text-accent'}`}>
+                <span className={`text-[12px] font-semibold tabular-nums ${mineOngoing ? 'text-rose-500' : 'text-accent'}`}>
                   {mineOngoing ? `使用中・残り${formatDuration(t(mine.end_time) - now)}` : `あと ${formatDuration(t(mine.start_time) - now)}`}
                 </span>
-                {multiVehicle && <span className="text-[12px] font-semibold text-slate-400">{vehicleOf(mine.vehicle_id)?.name}</span>}
+                {multiVehicle && <span className="text-[12px] font-medium text-slate-500">{vehicleOf(mine.vehicle_id)?.name}</span>}
               </motion.div>
             ) : (
-              <motion.div key="none" {...swap} data-testid="my-next-empty" className="text-[18px] font-extrabold text-slate-400">
+              <motion.div key="none" {...swap} data-testid="my-next-empty" className="text-[18px] font-bold text-slate-400">
                 予定なし
               </motion.div>
             )}
@@ -210,7 +210,7 @@ export default function NextUp({ reservations, vehicles, currentUserId, now, onJ
         {mine ? (
           <ChevronRight className="h-5 w-5 flex-shrink-0 text-slate-300" />
         ) : (
-          <span className="flex-shrink-0 rounded-full bg-accent px-3.5 py-2 text-[13px] font-bold text-white">予約する</span>
+          <span className="flex-shrink-0 rounded-full bg-accent px-3.5 py-2 text-[13px] font-semibold text-white">予約する</span>
         )}
       </motion.button>
     </section>

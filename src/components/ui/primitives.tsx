@@ -33,7 +33,7 @@ export function Button({ variant = 'primary', loading, icon, children, className
       whileTap={disabled || loading ? undefined : { scale: 0.96 }}
       whileHover={disabled || loading ? undefined : { y: -1 }}
       disabled={disabled || loading}
-      className={`relative inline-flex items-center justify-center gap-2 whitespace-nowrap font-bold rounded-2xl transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+      className={`relative inline-flex items-center justify-center gap-2 whitespace-nowrap font-semibold rounded-2xl transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
         size === 'md' ? 'h-13 px-5 text-[15px]' : 'h-10 px-4 text-[13px]'
       } ${BUTTON_STYLES[variant]} ${className}`}
       {...rest}
@@ -100,7 +100,7 @@ export function Avatar({ name, seed, size = 36 }: { name: string; seed?: string;
 
 export function FieldLabel({ children, htmlFor }: { children: React.ReactNode; htmlFor?: string }) {
   return (
-    <label htmlFor={htmlFor} className="mb-1.5 block text-[12px] font-bold text-slate-500">
+    <label htmlFor={htmlFor} className="mb-1.5 block text-[13px] font-semibold text-slate-600">
       {children}
     </label>
   );
