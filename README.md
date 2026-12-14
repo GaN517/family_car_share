@@ -61,6 +61,13 @@
    - サイズ: Tall / エンドポイント URL: `https://<アプリのドメイン>/liff/ride` / Scope: `openid`, `profile`
 3. 発行された LIFF ID を Vercel の環境変数 `NEXT_PUBLIC_LIFF_ID` に設定して再デプロイします。
 4. 1対1トークのリッチメニュー（「送迎を依頼」「送迎一覧」）を登録します（再登録すると古いメニューは置き換わります）。
+   GitHub の Actions →「LINE rich menu」→ Run workflow で実行します（Actions シークレットの `APP_URL` / `CRON_SECRET` を使用）。
+
+```bash
+gh workflow run line-rich-menu.yml
+```
+
+`CRON_SECRET` の値が手元にある場合は、直接 API を呼んでも登録できます。
 
 ```bash
 curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://<アプリのドメイン>/api/line/rich-menu

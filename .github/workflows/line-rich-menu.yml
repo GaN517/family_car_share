@@ -1,0 +1,29 @@
+# 公式アカウントとの1対1トークに常駐するリッチメニュー（送迎を依頼 / 送迎一覧）を登録します。
+# 手動実行のみ: GitHub の Actions → 「LINE rich menu」→ Run workflow
+#   （CLI なら: gh workflow run line-rich-menu.yml）
+# 再実行すると新しいメニューに置き換わり、古いものは削除されます。
+# メニュー画像（public/rich-menu.png）や LIFF ID を変えたときに実行し直してください。
+# 必要な Actions シークレット: APP_URL, CRON_SECRET（line-reminders.yml と共通）
+# 本番に NEXT_PUBLIC_LIFF_ID が設定・デプロイ済みである必要があります。
+name: LINE rich menu
+
+on:
+  workflow_dispatch:
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Register rich menu
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::error::Actions シークレットの APP_URL / CRON_SECRET が未設定です。"
+            exit 1
+          fi
+          # 失敗時は API のエラー内容（どの手順で失敗したか）をログに出して失敗扱いにする
+          curl -sS --fail-with-body -X POST -H "Authorization: Bearer ${CRON_SECRET}" "${APP_URL%/}/api/line/rich-menu"
+          echo
