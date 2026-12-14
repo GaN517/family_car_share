@@ -20,12 +20,6 @@ interface RidesSheetProps {
   onChanged: () => void;
 }
 
-const DURATIONS = [
-  { value: 60, label: '1時間' },
-  { value: 90, label: '1.5時間' },
-  { value: 120, label: '2時間' },
-  { value: 180, label: '3時間' },
-];
 
 /** 送迎依頼（家族のグループ LINE とアプリ共通の募集・アサイン） */
 export default function RidesSheet({ open, onClose, rides, vehicles, currentUserId, now, onChanged }: RidesSheetProps) {
@@ -192,6 +186,10 @@ function RideCard({
               <span className="inline-flex items-center gap-1 text-[13px] text-slate-500">
                 <Car className="h-3.5 w-3.5" />
                 {ride.vehicle_name}
+                <span className="tabular-nums">
+                  {toJstHm(new Date(new Date(ride.pickup_at).getTime() - 30 * 60 * 1000))}〜
+                  {toJstHm(new Date(new Date(ride.pickup_at).getTime() + 30 * 60 * 1000))}
+                </span>
               </span>
             )}
           </p>
@@ -284,27 +282,35 @@ function CreateForm({ onCancel, onDone }: { onCancel: () => void; onDone: () => 
 }
 
 function AssignForm({ ride, vehicles, onCancel, onDone }: { ride: RideView; vehicles: Vehicle[]; onCancel: () => void; onDone: () => void }) {
-  const [vehicleId, setVehicleId] = useState<string>(vehicles[0]?.id || '');
-  const [duration, setDuration] = useState(60);
+  // '' = 空いている車を自動で選ぶ
+  const [vehicleId, setVehicleId] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  // 送迎時刻の前後30分を担当者の名義で予約
   const range = useMemo(() => {
-    const start = new Date(new Date(ride.pickup_at).getTime() - 30 * 60 * 1000);
-    return `${toJstHm(start)}〜${toJstHm(new Date(start.getTime() + duration * 60 * 1000))}`;
-  }, [ride.pickup_at, duration]);
+    const pickup = new Date(ride.pickup_at).getTime();
+    return `${toJstHm(new Date(pickup - 30 * 60 * 1000))}〜${toJstHm(new Date(pickup + 30 * 60 * 1000))}`;
+  }, [ride.pickup_at]);
 
   const submit = async () => {
     setBusy(true);
     setError('');
     const res = await apiFetch('/api/rides', {
       method: 'PATCH',
-      body: { id: ride.id, action: 'assign', vehicle_id: vehicleId || null, duration_minutes: duration },
+      body: { id: ride.id, action: 'assign', ...(vehicleId ? { vehicle_id: vehicleId } : {}) },
     });
     setBusy(false);
-    if (res.success) onDone();
-    else setError(res.error || '引き受けに失敗しました。');
+    if (res.success) {
+      if (res.data?.reserve_note) alert(res.data.reserve_note);
+      onDone();
+    } else setError(res.error || '引き受けに失敗しました。');
   };
+
+  const chip = (on: boolean) =>
+    `inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-[14px] font-semibold ${
+      on ? 'border-accent bg-accent/10 text-accent' : 'border-slate-900/8 bg-white/60 text-slate-600'
+    }`;
 
   return (
     <div className="space-y-4">
@@ -318,55 +324,26 @@ function AssignForm({ ride, vehicles, onCancel, onDone }: { ride: RideView; vehi
       </div>
 
       <div>
-        <FieldLabel>使う車（選ぶとその時間を予約します）</FieldLabel>
+        <FieldLabel>使う車</FieldLabel>
         <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => setVehicleId('')} className={chip(vehicleId === '')}>
+            空いている車を自動で
+          </button>
           {vehicles.map((v) => {
             const c = vehicleColor(v.color);
-            const on = vehicleId === v.id;
             return (
-              <button
-                key={v.id}
-                type="button"
-                onClick={() => setVehicleId(v.id)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-[14px] font-semibold ${
-                  on ? `${c.soft} ${c.text} border-current` : 'border-slate-900/8 bg-white/60 text-slate-600'
-                }`}
-              >
+              <button key={v.id} type="button" onClick={() => setVehicleId(v.id)} className={chip(vehicleId === v.id)}>
                 <span className={`h-2 w-2 rounded-full ${c.dot}`} />
                 {v.name}
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => setVehicleId('')}
-            className={`rounded-full border px-3.5 py-2 text-[14px] font-semibold ${
-              vehicleId === '' ? 'border-slate-500 bg-slate-900/6 text-ink' : 'border-slate-900/8 bg-white/60 text-slate-500'
-            }`}
-          >
-            車の予約なし
-          </button>
         </div>
+        <p className="mt-2 flex items-center gap-1.5 px-1 text-[13px] text-slate-500">
+          <Car className="h-4 w-4" />
+          引き受けると {range}（送迎の前後30分）をあなたの名義で予約します
+        </p>
       </div>
-
-      {vehicleId && (
-        <div>
-          <FieldLabel>予約する時間（迎えの30分前から）</FieldLabel>
-          <div className="grid grid-cols-4 gap-1.5">
-            {DURATIONS.map((d) => (
-              <button
-                key={d.value}
-                type="button"
-                onClick={() => setDuration(d.value)}
-                className={`h-10 rounded-xl text-[13px] font-semibold ${duration === d.value ? 'bg-accent text-white' : 'bg-white/70 text-slate-600'}`}
-              >
-                {d.label}
-              </button>
-            ))}
-          </div>
-          <p className="mt-1.5 px-1 text-[13px] text-slate-500">予約時間: {range}</p>
-        </div>
-      )}
 
       <Notice kind="error">{error}</Notice>
       <div className="flex gap-2">

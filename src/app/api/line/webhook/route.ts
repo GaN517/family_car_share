@@ -5,6 +5,7 @@ import { replyLine, textMessage, verifyLineSignature, openAppAction, buttonsMess
 import { noticesToCarousel, renderNotice, normalizeStyle, type Notice } from '@/lib/server/line-cards';
 import { assignRide, cancelRide, createRide, findGroupByLineGroupId, listRides, parseRideText, rideNotice, unassignRide } from '@/lib/server/rides';
 import { toJstYmd, toJstHm } from '@/lib/datetime';
+import { findGroupByLineMember, rideFormUrl } from '@/lib/server/liff';
 import { findProfileByLineUserId, upcomingReservationsText } from '@/lib/server/notifications';
 import { listTransfers, respondTransfer } from '@/lib/server/transfers';
 import { formatJstRange } from '@/lib/datetime';
@@ -17,7 +18,7 @@ const HELP_TEXT = [
   '・「予約」… 今後の自分の予約を表示',
   '・「譲渡」… 回答待ちの譲渡依頼を表示',
   '・「解除」… LINE 連携を解除',
-  '・「送迎 12/20 15:00 駅まで」… 家族に送迎を依頼',
+  '・「送迎 12/20 15:00 駅まで」… 家族に送迎を依頼（「送迎 駅まで」と送ると日時を選べます）',
   '・「送迎一覧」… 募集中・担当決定済みの送迎を表示',
 ].join('\n');
 
@@ -92,6 +93,21 @@ async function handleText(lineUserId: string, replyToken: string, text: string) 
   }
 
   const profile = await findProfileByLineUserId(lineUserId);
+
+  // アプリ未連携の家族でも、連携済みの家族グループ LINE のメンバーなら送迎は使える（リッチメニューの「送迎一覧」など）
+  if (!profile && /^送迎/.test(text)) {
+    const groupId = await findGroupByLineMember(lineUserId).catch(async (e) => {
+      if (e instanceof HttpError) await replyLine(replyToken, [textMessage(`⚠️ ${e.message}`)]);
+      return e instanceof HttpError ? 'error' : null;
+    });
+    if (groupId === 'error') return;
+    if (groupId) {
+      const group = { id: groupId, ...((await adminDb.collection('groups').doc(groupId).get()).data() || {}) };
+      await handleRideCommand({ text, replyToken, group, lineUserId, inGroup: false, profile: null });
+      return;
+    }
+  }
+
   if (!profile) {
     await replyLine(replyToken, [textMessage('まだアカウントが連携されていません。\nアプリの「設定・管理」→「LINE 連携」で表示される6桁のコードを送信してください。')]);
     return;
@@ -181,7 +197,7 @@ async function handlePostback(lineUserId: string, replyToken: string, data: stri
       await replyLine(replyToken, [textMessage('アカウントが連携されていないため、この操作はできません。')]);
       return;
     }
-    await handleRidePostback({ action, id, datetime, replyToken, group, lineUserId, inGroup: false });
+    await handleRidePostback({ action, id, datetime, note: params.get('note') || undefined, replyToken, group, lineUserId, inGroup: false });
     return;
   }
   if (action !== 'transfer_accept' && action !== 'transfer_decline') return;
@@ -216,7 +232,7 @@ const GROUP_HELP: Notice = {
   accent: 'blue',
   rows: [
     ['送迎', '「送迎 12/20 15:00 駅まで」で依頼'],
-    ['日時を選ぶ', '「送迎」とだけ送ると日時選択ボタン'],
+    ['日時を選ぶ', '「送迎」または「送迎 駅まで」で日時選択ボタン'],
     ['送迎一覧', '募集中・担当決定済みの送迎'],
     ['ヘルプ', 'この使い方を表示'],
   ],
@@ -294,7 +310,17 @@ async function handleGroupEvent(event: any) {
       await replyNotice(replyToken, linkInstruction());
       return;
     }
-    await handleRidePostback({ action, id, datetime: event.postback?.params?.datetime, replyToken, group, lineUserId, lineGroupId, inGroup: true });
+    await handleRidePostback({
+      action,
+      id,
+      datetime: event.postback?.params?.datetime,
+      note: params.get('note') || undefined,
+      replyToken,
+      group,
+      lineUserId,
+      lineGroupId,
+      inGroup: true,
+    });
   }
 }
 
@@ -331,28 +357,69 @@ async function linkGroup(lineGroupId: string, inviteCode: string, replyToken: st
       title: `「${groupDoc.data().name || 'ファミリー'}」と連携しました`,
       accent: 'green',
       lead: 'これからは予約・リマインド・譲渡・送迎依頼の通知がこのグループにも届きます。',
+      note: rideFormUrl(groupDoc.id)
+        ? 'このカードを長押しして「アナウンス」に設定すると、トーク上部に固定され、いつでも「入力画面で依頼する」から送迎を依頼できます。'
+        : GROUP_HELP.note,
+      actions: rideFormUrl(groupDoc.id) ? [{ label: '入力画面で依頼する', uri: rideFormUrl(groupDoc.id), primary: true }] : [],
     },
     group
   );
 }
 
-/** 日時を選んで送迎を依頼するカード */
-function ridePickerNotice(): Notice {
+/** 「明日 駅」「12/20 塾」から日にち（YYYY-MM-DD）と残りの場所を分けます（時刻がない場合用） */
+function splitDayWord(text: string): { place: string; ymd?: string } {
+  const normalized = text.replace(/[０-９／]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+  const m = normalized.match(/(今日|明日|あした|あさって)|(\d{1,2})\s*[\/月]\s*(\d{1,2})\s*日?/);
+  if (!m || m.index === undefined) return { place: text };
+  const today = toJstYmd(new Date());
+  const pad = (n: number) => String(n).padStart(2, '0');
+  let ymd: string;
+  if (m[1]) {
+    const days = m[1] === '今日' ? 0 : m[1] === 'あさって' ? 2 : 1;
+    ymd = toJstYmd(new Date(Date.now() + days * 86400000));
+  } else {
+    const y = Number(today.slice(0, 4));
+    ymd = `${y}-${pad(Number(m[2]))}-${pad(Number(m[3]))}`;
+    if (ymd < today) ymd = `${y + 1}-${pad(Number(m[2]))}-${pad(Number(m[3]))}`;
+  }
+  const place = `${normalized.slice(0, m.index)} ${normalized.slice(m.index + m[0].length)}`.replace(/\s+/g, ' ').trim();
+  return { place, ymd };
+}
+
+/** 日時を選んで送迎を依頼するカード（place を渡すと、選んだ日時にその場所・メモを付けて依頼） */
+function ridePickerNotice(place = '', groupId?: string, initialYmd?: string): Notice {
+  const formUrl = rideFormUrl(groupId);
+  // postback の data は 300 文字まで（URL エンコード後）のため、場所・メモは 25 文字に制限
+  const memo = place.slice(0, 25);
   const now = new Date();
   const next = new Date(Math.ceil(now.getTime() / 3600000) * 3600000);
   const fmt = (d: Date) => `${toJstYmd(d)}T${toJstHm(d)}`;
+  // 「送迎 明日 駅」のように日にちだけ書かれていれば、その日の 9:00（今日なら次の正時）を初期値にする
+  const initial = initialYmd && initialYmd > toJstYmd(now) ? `${initialYmd}T09:00` : fmt(next);
   return {
     emoji: '🙋',
     title: '送迎を依頼する',
     accent: 'teal',
-    lead: '下のボタンから送迎してほしい日時を選んでください。',
-    rows: [['文字で依頼', '「送迎 12/20 15:00 駅まで」'], ['今日・明日', '「送迎 明日 7時半 学校」']],
+    lead: memo
+      ? `「${memo}」の送迎ですね。下のボタンから日時を選んでください。`
+      : formUrl
+        ? '「入力画面で依頼する」から日時と場所を入力してください。'
+        : '下のボタンから送迎してほしい日時を選んでください。',
+    rows: memo
+      ? [['場所・メモ', memo]]
+      : [
+          ['場所も伝える', '「送迎 駅まで」と送ってから日時を選ぶ'],
+          ['文字で依頼', '「送迎 12/20 15:00 駅まで」'],
+          ['今日・明日', '「送迎 明日 7時半 学校」'],
+        ],
     actions: [
+      // LINE の中で開く入力画面（日時・迎え先・行き先・メモをまとめて入力）
+      ...(formUrl && !memo ? [{ label: '入力画面で依頼する', uri: formUrl, primary: true }] : []),
       {
         label: '日時を選んで依頼',
-        data: 'action=ride_new',
-        datetime: { initial: fmt(next), min: fmt(now), max: fmt(new Date(now.getTime() + 180 * 86400000)) },
-        primary: true,
+        data: `action=ride_new${memo ? `&note=${encodeURIComponent(memo)}` : ''}`,
+        datetime: { initial, min: fmt(now), max: fmt(new Date(now.getTime() + 180 * 86400000)) },
+        primary: !formUrl || !!memo,
       },
     ],
   };
@@ -392,10 +459,15 @@ async function handleRideCommand(p: {
 
   const parsed = parseRideText(text);
   if (!parsed) {
-    // グループでは「送迎ありがとう」などの会話に反応しないよう、コマンドそのものの時だけ案内する
+    // グループでは「送迎ありがとう」などの会話に反応しないよう、
+    // 「送迎」だけ、または「送迎 駅まで」のように空白で区切った場所付きのときだけ案内する
     const isBareCommand = /^送迎(を?依頼)?(お願い(します)?)?[!！。]?$/.test(text);
-    if (p.inGroup && !isBareCommand) return;
-    await replyLine(replyToken, renderNotice(ridePickerNotice(), style));
+    const placeMatch = text.match(/^送迎(?:を?依頼)?(?:お願い(?:します)?)?[\s　]+(.+)$/);
+    // 「送迎 ありがとう」「送迎 してくれる？」のような会話は場所とみなさない
+    const looksLikeChat = !!placeMatch && (/[?？]$/.test(text) || /ありがと|了解|りょ|よろしく|おつかれ|お疲れ|ごめん|すみません/.test(placeMatch[1]) || placeMatch[1].length > 30);
+    if (p.inGroup && !isBareCommand && (!placeMatch || looksLikeChat)) return;
+    const { place, ymd } = splitDayWord(looksLikeChat ? '' : placeMatch?.[1].trim() || '');
+    await replyLine(replyToken, renderNotice(ridePickerNotice(place, group.id, ymd), style));
     return;
   }
   await createRideFromLine({ ...p, pickupAt: parsed.pickupAt, note: parsed.note });
@@ -426,6 +498,8 @@ async function handleRidePostback(p: {
   action: string;
   id: string;
   datetime?: string;
+  /** 日時選択カードに付けた場所・メモ */
+  note?: string;
   replyToken: string;
   group: GroupDoc;
   lineUserId?: string;
@@ -440,13 +514,23 @@ async function handleRidePostback(p: {
       case 'ride_new': {
         if (!p.datetime) return;
         // LINE の日時選択はタイムゾーンなし（日本時間）で届く
-        await createRideFromLine({ ...p, profile, pickupAt: new Date(`${p.datetime}:00+09:00`) });
+        await createRideFromLine({ ...p, profile, pickupAt: new Date(`${p.datetime}:00+09:00`), note: p.note });
         return;
       }
       case 'ride_assign':
         if (!member) throw new HttpError(403, '引き受けるには、アプリの「設定・管理」→「LINE 連携」で LINE とアカウントを連携してください。');
-        await assignRide({ rideId: p.id, uid: member.uid, groupId: p.group.id });
-        if (!p.inGroup) await replyLine(p.replyToken, [textMessage('✅ 送迎を引き受けました。車の予約はアプリから追加できます。')]);
+        {
+          const assigned = await assignRide({ rideId: p.id, uid: member.uid, groupId: p.group.id });
+          if (!p.inGroup) {
+            await replyLine(p.replyToken, [
+              textMessage(
+                assigned.vehicle_name
+                  ? `✅ 送迎を引き受けました。${assigned.vehicle_name}を送迎時刻の前後30分で予約しました。`
+                  : `✅ 送迎を引き受けました。${assigned.reserve_note || ''}`
+              ),
+            ]);
+          }
+        }
         return;
       case 'ride_unassign':
         if (!member) throw new HttpError(403, 'アカウントが連携されていないため、この操作はできません。');
