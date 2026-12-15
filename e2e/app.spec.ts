@@ -599,8 +599,8 @@ test('リリースノート配信 API: 認証・ドライラン・二重配信�
   const dryBody = await dry.json();
   expect(dryBody).toMatchObject({ success: true, dry_run: true, recipients: 0 });
   expect(dryBody.message.type).toBe('flex');
-  expect(dryBody.message.altText).toContain('LINE から送迎をもっと簡単に依頼できるようになりました');
-  expect(dryBody.message.altText).toContain('v1.4.0');
+  expect(dryBody.message.altText).toContain('送迎の依頼で「送り」「迎え」を選べるようになりました');
+  expect(dryBody.message.altText).toContain('v1.5.0');
   expect(dryBody.message.contents.hero.url).toBe(dryBody.image_url);
 
   const image = await request.get(dryBody.image_url);
