@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb, FieldValue } from '@/lib/firebase-admin';
-import { getAppUrl, isLineConfigured, pushLine, textMessage } from '@/lib/server/line';
-import { formatReleaseNote, LATEST_RELEASE } from '@/lib/release-notes';
+import { getAppUrl, isLineConfigured, pushLine } from '@/lib/server/line';
+import { LATEST_RELEASE } from '@/lib/release-notes';
+import { releaseImageUrl, releaseNoteMessage } from '@/lib/server/release-infographic';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * リリースノートの LINE 配信 API（本番デプロイ後に GitHub Actions から呼び出し）
  * POST /api/line/release-notes            … 未配信の version なら LINE 連携済みの全ユーザーへ送信
- * POST /api/line/release-notes?dry_run=1  … 送信せず、宛先数と本文だけを返す
+ * POST /api/line/release-notes?dry_run=1  … 送信せず、宛先数と画像の URL・メッセージだけを返す
  *
  * Authorization: Bearer <CRON_SECRET> が必要です。
  * 同じ version は release_broadcasts/{version} の作成で排他し、二重配信しません。
@@ -24,7 +25,9 @@ export async function POST(request: NextRequest) {
 
   const dryRun = new URL(request.url).searchParams.get('dry_run') === '1';
   const note = LATEST_RELEASE;
-  const text = formatReleaseNote(note, getAppUrl());
+  const appUrl = getAppUrl() || new URL(request.url).origin;
+  const imageUrl = releaseImageUrl(note, appUrl);
+  const message = releaseNoteMessage(note, appUrl);
 
   try {
     const profiles = await adminDb.collection('profiles').get();
@@ -40,7 +43,13 @@ export async function POST(request: NextRequest) {
     ];
 
     if (dryRun) {
-      return NextResponse.json({ success: true, dry_run: true, version: note.version, recipients: recipients.length, text });
+      return NextResponse.json({ success: true, dry_run: true, version: note.version, recipients: recipients.length, image_url: imageUrl, message });
+    }
+
+    // 画像が開けないまま配信済みにしないよう、記録を作る前に確認する
+    const image = await fetch(imageUrl, { cache: 'no-store' });
+    if (!image.ok || !image.headers.get('content-type')?.startsWith('image/png')) {
+      return NextResponse.json({ success: false, error: `リリースノート画像を取得できません (HTTP ${image.status}): ${imageUrl}` }, { status: 502 });
     }
 
     const ref = adminDb.collection('release_broadcasts').doc(note.version);
@@ -50,7 +59,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, skipped: true, reason: 'already_sent', version: note.version });
     }
 
-    const results = await Promise.allSettled(recipients.map((to) => pushLine(to, [textMessage(text)])));
+    const results = await Promise.allSettled(recipients.map((to) => pushLine(to, [message])));
     const failed = results.filter((r) => r.status === 'rejected').length;
     await ref.update({ status: 'sent', failed, sent_at: FieldValue.serverTimestamp() });
 

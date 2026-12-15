@@ -1,4 +1,5 @@
-# 本番デプロイ完了時に、リリースノート (src/lib/release-notes.ts) を LINE 連携済みユーザーへ配信します。
+# 本番デプロイ完了時に、リリースノート (src/lib/release-notes.ts) の
+# インフォグラフィック画像を LINE 連携済みユーザーへ配信します。
 # Vercel が GitHub に送る deployment_status (Production / success) をきっかけに実行されます。
 # 同じ version は API 側で二重配信されません。手動実行 (workflow_dispatch) も可能です。
 # 必要な Actions シークレット: APP_URL, CRON_SECRET（line-reminders.yml と共通）

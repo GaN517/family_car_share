@@ -15,7 +15,7 @@
 }
 
 @theme {
-  --font-sans: var(--font-line-seed), "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+  --font-sans: var(--font-noto-sans-jp), "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
   --font-mono: var(--font-geist-mono);
 
   --color-accent: #0a84ff;

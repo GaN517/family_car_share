@@ -1,12 +1,12 @@
 import type { Metadata, Viewport } from "next";
-import { Geist_Mono, LINE_Seed_JP } from "next/font/google";
+import { Geist_Mono, Noto_Sans_JP } from "next/font/google";
 import "./globals.css";
 import Providers from "@/components/providers";
 
-// LINE と同じ「LINE Seed JP」。丸みのある柔らかい字形で、日本語の文字は表示に必要な分だけ読み込まれます
-const lineSeed = LINE_Seed_JP({
-  variable: "--font-line-seed",
-  weight: ["400", "700", "800"],
+// 標準的で読みやすい「Noto Sans JP」。数字の幅がそろうため時刻が揺れません。
+// 可変フォントなので weight の指定は不要で、日本語の文字は表示に必要な分だけ読み込まれます
+const notoSansJp = Noto_Sans_JP({
+  variable: "--font-noto-sans-jp",
   subsets: ["latin"],
   display: "swap",
   adjustFontFallback: false,
@@ -37,7 +37,7 @@ export default function RootLayout({
   return (
     <html
       lang="ja"
-      className={`${lineSeed.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${notoSansJp.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
         <Providers>{children}</Providers>

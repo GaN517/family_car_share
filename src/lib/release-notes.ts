@@ -3,20 +3,37 @@
  *
  * - アプリ内: ヘッダーのバージョン表示・設定画面から履歴を閲覧でき、更新後の初回表示で新着を自動表示します
  * - LINE: 本番デプロイ完了後に GitHub Actions (.github/workflows/line-release-notes.yml) から
- *   /api/line/release-notes が呼ばれ、LINE 連携済みのユーザーと家族のグループ LINE へ一度だけ配信されます
+ *   /api/line/release-notes が呼ばれ、LINE 連携済みのユーザーと家族のグループ LINE へ
+ *   infographic の内容を1枚にまとめた画像（/release-notes/{version}/image.png）が一度だけ配信されます
  *
  * 新しいリリースは配列の先頭に追加し、package.json の version も同じ番号にそろえてください。
  * バージョンはセマンティックバージョニング（大きな機能追加 = マイナー、不具合修正 = パッチ）で付番します。
  * 同じ version は二重配信されません。
+ * 先頭のリリースには infographic が必須です（書き忘れると型エラーでビルドが止まります）。
  */
+export type InfographicIcon = 'smartphone' | 'map-pin' | 'calendar-check' | 'message' | 'list' | 'users' | 'bell' | 'type' | 'wrench' | 'sparkles' | 'car';
+
+/** LINE で配信する画像の内容。スマートフォンで読める大きさに収めるため、どの文言も短くまとめてください */
+export interface ReleaseInfographic {
+  /** 大見出し（改行は \n、1行13文字・2行まで） */
+  headline: string;
+  /** 使い方の流れ（3つまで。title は改行 \n 可、1行6文字・2行まで） */
+  flow?: { heading: string; steps: { icon: InfographicIcon; title: string }[] };
+  /** 変更点（title は18文字、detail は24文字まで） */
+  highlights: { icon: InfographicIcon; title: string; detail: string }[];
+}
+
 export interface ReleaseNote {
   version: string;
   date: string;
   title: string;
   items: string[];
+  infographic?: ReleaseInfographic;
 }
 
-export const RELEASE_NOTES: ReleaseNote[] = [
+type LatestReleaseNote = ReleaseNote & { infographic: ReleaseInfographic };
+
+export const RELEASE_NOTES: [LatestReleaseNote, ...ReleaseNote[]] = [
   {
     version: '1.4.0',
     date: '2026-12-14',
@@ -29,6 +46,25 @@ export const RELEASE_NOTES: ReleaseNote[] = [
       '文字を LINE と同じ柔らかいフォント（LINE Seed JP）に変更',
       '「いまは空いています」の緑の丸が欠けて見える問題を修正',
     ],
+    infographic: {
+      headline: 'LINE から送迎を\nもっと簡単に依頼',
+      flow: {
+        heading: '送迎依頼の流れ',
+        steps: [
+          { icon: 'smartphone', title: '入力画面を\n開く' },
+          { icon: 'map-pin', title: '日時と場所を\n入力' },
+          { icon: 'calendar-check', title: '担当が決まり\n自動で予約' },
+        ],
+      },
+      highlights: [
+        { icon: 'message', title: 'LINE の中でまとめて入力', detail: '日時・迎えの場所・行き先・メモを一度に' },
+        { icon: 'list', title: 'トークの下に送迎ボタン', detail: '「送迎を依頼」「送迎一覧」をいつでも' },
+        { icon: 'map-pin', title: '「送迎 駅まで」で依頼', detail: '場所を送ると、日時を選ぶだけ' },
+        { icon: 'calendar-check', title: '担当が決まると自動で予約', detail: '送迎時刻の前後30分を担当者の名義で' },
+        { icon: 'type', title: '文字を柔らかいフォントに', detail: 'LINE と同じ LINE Seed JP に変更' },
+        { icon: 'wrench', title: '空き表示の不具合を修正', detail: '緑の丸が欠けて見える問題を解消' },
+      ],
+    },
   },
   {
     version: '1.3.0',
@@ -74,8 +110,5 @@ export const RELEASE_NOTES: ReleaseNote[] = [
   },
 ];
 
-export const LATEST_RELEASE: ReleaseNote = RELEASE_NOTES[0];
+export const LATEST_RELEASE: LatestReleaseNote = RELEASE_NOTES[0];
 export const APP_VERSION = LATEST_RELEASE.version;
-
-export const formatReleaseNote = (note: ReleaseNote, appUrl: string): string =>
-  [`🚗 v${note.version} ${note.title}`, '', ...note.items.map((item) => `・${item}`), ...(appUrl ? ['', appUrl] : [])].join('\n');

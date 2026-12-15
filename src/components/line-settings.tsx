@@ -18,7 +18,7 @@ const NOTIFICATION_LABELS: { key: keyof LineStatus['notifications']; label: stri
   { key: 'new_reservation', label: '新規予約の通知', desc: '家族が車を予約したとき' },
   { key: 'reminder', label: '予約リマインド', desc: '前日の夜と開始の1〜2時間前' },
   { key: 'transfer', label: '譲渡の依頼・完了の通知', desc: '譲渡の依頼・回答・成立時（LINE 上で承諾も可能）' },
-  { key: 'ride', label: '送迎依頼の通知', desc: '送迎の依頼・担当決定・取り消し' },
+  { key: 'ride', label: '送迎依頼の通知', desc: '送り・迎えの依頼・担当決定・迎え場所の変更・取り消し' },
 ];
 
 /** カード / テキストの切り替え（個人・グループ共通） */

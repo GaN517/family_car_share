@@ -128,7 +128,7 @@ export default function LineGroupSettings() {
           </div>
           <MessageStyleToggle value={status.message_style} onChange={(v) => patch({ message_style: v }, { ...status, message_style: v })} />
           <p className="px-1 text-[12px] leading-relaxed text-slate-500">
-            グループで「送迎 12/20 15:00 駅まで」と送ると送迎を依頼できます。「引き受ける」ボタンは、個人の LINE 連携をしたメンバーが押せます。
+            グループで「送迎 迎え 12/20 15:00 駅」と送ると送迎を依頼できます。「引き受ける」ボタンは、個人の LINE 連携をしたメンバーが押せます。
           </p>
           <Button variant="secondary" size="sm" className="w-full" onClick={unlink} disabled={busy} icon={<Link2Off className="h-4 w-4" />}>
             グループとの連携を解除

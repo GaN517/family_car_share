@@ -5,6 +5,8 @@ import Script from 'next/script';
 import { AnimatePresence, motion } from 'motion/react';
 import { CheckCircle2, HandHelping, Loader2, MapPin, Flag, MessageSquareText } from 'lucide-react';
 import { Button, FieldLabel, Notice } from '@/components/ui/primitives';
+import RideKindPicker from '@/components/ride-kind-picker';
+import { rideKindLabel, ridePlaceLabels, RIDE_PLACE_MAX, type RideKind } from '@/lib/rides';
 import { addDaysYmd, formatJstDate, jstToDate, nextHourSlot, todayJst } from '@/lib/datetime';
 
 /** LIFF SDK（https://static.line-scdn.net/liff/edge/2/sdk.js）のうち使う部分 */
@@ -34,6 +36,7 @@ export default function LiffRidePage() {
   const [info, setInfo] = useState<{ group_name: string; requester_name: string } | null>(null);
   const [groupToken, setGroupToken] = useState<string | null>(null);
 
+  const [kind, setKind] = useState<RideKind | null>(null);
   const slot = nextHourSlot();
   const [date, setDate] = useState(slot.ymd);
   const [time, setTime] = useState(slot.hm);
@@ -72,7 +75,7 @@ export default function LiffRidePage() {
 
   const submit = async () => {
     const liff = window.liff;
-    if (!liff) return;
+    if (!liff || !kind) return;
     setSubmitting(true);
     setError('');
     try {
@@ -82,6 +85,7 @@ export default function LiffRidePage() {
         body: JSON.stringify({
           id_token: liff.getIDToken(),
           g: groupToken,
+          kind,
           pickup_at: jstToDate(date, time).toISOString(),
           pickup_place: pickup,
           destination,
@@ -148,13 +152,18 @@ export default function LiffRidePage() {
             <CheckCircle2 className="mx-auto h-14 w-14 text-emerald-500" />
             <p className="mt-3 text-[18px] font-bold text-ink">依頼を送りました</p>
             <p className="mt-1 text-[14px] text-slate-500">
-              {formatJstDate(date)} {time} の送迎を家族のグループ LINE にお知らせしました。担当が決まったら通知が届きます。
+              {formatJstDate(date)} {time} の{rideKindLabel(kind)}を家族のグループ LINE にお知らせしました。担当が決まったら通知が届きます。
             </p>
           </motion.div>
         )}
 
         {phase === 'ready' && (
           <motion.div key="form" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="glass space-y-4 rounded-[28px] p-5">
+            <div>
+              <FieldLabel>送り・迎え</FieldLabel>
+              <RideKindPicker value={kind} onChange={setKind} />
+            </div>
+
             <div>
               <FieldLabel>日にち</FieldLabel>
               <div className="mb-2 grid grid-cols-3 gap-1.5">
@@ -173,7 +182,7 @@ export default function LiffRidePage() {
             </div>
 
             <div>
-              <FieldLabel>時刻（迎えに来てほしい時間）</FieldLabel>
+              <FieldLabel>{kind === 'pickup' ? '時刻（迎えに来てほしい時間）' : kind === 'dropoff' ? '時刻（出発したい時間）' : '時刻'}</FieldLabel>
               <input type="time" step={300} value={time} onChange={(e) => setTime(e.target.value)} className="glass-input px-3" aria-label="時刻" />
             </div>
 
@@ -181,20 +190,20 @@ export default function LiffRidePage() {
               <FieldLabel>
                 <span className="inline-flex items-center gap-1">
                   <MapPin className="h-3.5 w-3.5 text-rose-500" />
-                  迎えに来てほしい場所
+                  {ridePlaceLabels(kind).from}
                 </span>
               </FieldLabel>
-              <input value={pickup} onChange={(e) => setPickup(e.target.value)} placeholder="例：〇〇駅 南口" className="glass-input h-12 px-3" />
+              <input value={pickup} onChange={(e) => setPickup(e.target.value)} maxLength={RIDE_PLACE_MAX} placeholder={kind === 'dropoff' ? '例：自宅' : '例：〇〇駅 南口'} aria-label={ridePlaceLabels(kind).from} className="glass-input h-12 px-3" />
             </div>
 
             <div>
               <FieldLabel>
                 <span className="inline-flex items-center gap-1">
                   <Flag className="h-3.5 w-3.5 text-teal-600" />
-                  行き先
+                  {ridePlaceLabels(kind).to}
                 </span>
               </FieldLabel>
-              <input value={destination} onChange={(e) => setDestination(e.target.value)} placeholder="例：自宅" className="glass-input h-12 px-3" />
+              <input value={destination} onChange={(e) => setDestination(e.target.value)} maxLength={RIDE_PLACE_MAX} placeholder={kind === 'dropoff' ? '例：〇〇駅 南口' : '例：自宅'} aria-label={ridePlaceLabels(kind).to} className="glass-input h-12 px-3" />
             </div>
 
             <div>
@@ -209,8 +218,8 @@ export default function LiffRidePage() {
 
             <Notice kind="error">{error}</Notice>
 
-            <Button className="w-full" onClick={submit} loading={submitting} data-testid="liff-submit">
-              {formatJstDate(date)} {time} で依頼する
+            <Button className="w-full" onClick={submit} loading={submitting} disabled={!kind} data-testid="liff-submit">
+              {kind ? `${formatJstDate(date)} ${time} の${rideKindLabel(kind)}を依頼する` : '送り・迎えを選んでください'}
             </Button>
           </motion.div>
         )}

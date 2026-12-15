@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { errorResponse, HttpError, requireGroupUser } from '@/lib/server/auth';
-import { assignRide, cancelRide, createRide, listRides, unassignRide } from '@/lib/server/rides';
+import { assignRide, cancelRide, changePickupPlace, createRide, listRides, unassignRide } from '@/lib/server/rides';
 
 export const dynamic = 'force-dynamic';
 
@@ -8,19 +8,20 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     const ctx = await requireGroupUser(request);
-    return NextResponse.json({ success: true, data: await listRides(ctx.groupId) });
+    return NextResponse.json({ success: true, data: await listRides(ctx.groupId, { uid: ctx.uid, lineUserId: ctx.profile.line_user_id }) });
   } catch (error) {
     return errorResponse(error, '送迎依頼の取得エラー');
   }
 }
 
-/** 送迎依頼の作成 (POST) body: { pickup_at, pickup_place?, destination?, note? } */
+/** 送迎依頼の作成 (POST) body: { kind: 'dropoff' | 'pickup', pickup_at, pickup_place?, destination?, note? } */
 export async function POST(request: NextRequest) {
   try {
     const ctx = await requireGroupUser(request);
     const body = await request.json().catch(() => ({}));
     const ride = await createRide({
       groupId: ctx.groupId,
+      kind: body.kind,
       pickupAt: new Date(body.pickup_at),
       pickupPlace: body.pickup_place,
       destination: body.destination,
@@ -36,7 +37,11 @@ export async function POST(request: NextRequest) {
 
 /**
  * 送迎依頼の操作 (PATCH)
- * body: { id, action: 'assign' | 'unassign' | 'cancel', vehicle_id? }（assign で vehicle_id 省略時は空いている車を自動選択）
+ * body: { id, action: 'assign' | 'unassign' | 'change_place' | 'cancel', vehicle_id?, pickup_place? }
+ * - assign: vehicle_id 省略時は空いている車を自動選択
+ * - unassign: 担当者本人のみ（依頼は募集中に戻る）
+ * - change_place: 「迎え」の担当者本人のみ
+ * - cancel: 依頼した本人のみ
  */
 export async function PATCH(request: NextRequest) {
   try {
@@ -56,10 +61,15 @@ export async function PATCH(request: NextRequest) {
         });
       case 'unassign':
         return NextResponse.json({ success: true, data: await unassignRide({ rideId: id, uid: ctx.uid }) });
+      case 'change_place':
+        return NextResponse.json({
+          success: true,
+          data: await changePickupPlace({ rideId: id, uid: ctx.uid, groupId: ctx.groupId, pickupPlace: body.pickup_place }),
+        });
       case 'cancel':
         return NextResponse.json({
           success: true,
-          data: await cancelRide({ rideId: id, groupId: ctx.groupId, uid: ctx.uid, actorName: ctx.name }),
+          data: await cancelRide({ rideId: id, groupId: ctx.groupId, uid: ctx.uid, lineUserId: ctx.profile.line_user_id }),
         });
       default:
         throw new HttpError(400, '操作の種類が不正です。');
