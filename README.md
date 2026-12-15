@@ -18,7 +18,9 @@
   - LINE のボタンから譲渡の承諾・お断りの手続きが可能、譲渡完了も通知
   - トークで「予約」→今後の予約一覧、「譲渡」→回答待ちの依頼一覧
 - **送迎依頼モード（v1.3.0）**
-  - 家族のグループ LINE で「送迎 12/20 15:00 駅まで」「送迎 明日 7時半 学校」と送るか、「送迎」と送って日時選択ボタンから依頼
+  - 家族のグループ LINE で「送迎 迎え 12/20 15:00 駅」「送迎 送り 明日 7時半 学校」と送るか、「送迎」と送って日時選択ボタンから依頼
+  - 依頼のときに「送り」か「迎え」かを選択。「迎え」は、引き受けた担当者がアプリから迎え場所を変更でき、確保した予約の行き先にも反映して家族に通知
+  - 依頼の取り消しは依頼した本人のみ（担当者は「辞退」で募集中に戻す）
   - グループにカードが届き、アプリのアカウントを持つ家族（個人の LINE 連携済み）が「引き受ける」で担当登録
   - アプリのヘッダーの送迎ボタンからも依頼・引き受け・辞退・取り消しが可能
   - 担当が決まると、送迎時刻の前後30分を担当者の名義で自動予約（空いている車を登録順に選択。空きがなければ担当のみ）
@@ -81,7 +83,8 @@ curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://<アプリのドメ
 
 | 送信する文 | 動作 |
 | --- | --- |
-| `送迎 12/20 15:00 駅まで` / `送迎 明日 7時半` / `送迎 18:30` | 送迎を依頼（日付省略時は今日、過ぎていれば明日） |
+| `送迎 迎え 12/20 15:00 駅` / `送迎 送り 明日 7時半 学校` | 迎え / 送りを依頼（日付省略時は今日、過ぎていれば明日） |
+| `送迎 12/20 15:00 駅まで` / `送迎 18:30` | 送り・迎えを選ぶボタン付きのカードを返信 |
 | `送迎` | 入力画面・日時選択ボタン付きのカードを返信 |
 | `送迎 駅まで` | 場所付きで日時選択ボタンのカードを返信 |
 | `送迎一覧` | 募集中・担当決定済みの送迎をカルーセルで表示 |
@@ -109,7 +112,7 @@ Firebase Authentication の `sendPasswordResetEmail` を使用します。メー
 | `reservations` | 予約。繰り返し予約は各回を個別ドキュメントとして保存し `series_id` で紐付け |
 | `transfer_requests` | 譲渡依頼（`type`: request / offer、`status`: pending / accepted / declined / cancelled） |
 | `line_link_codes` | LINE 連携用の一時コード（15分で失効） |
-| `ride_requests` | 送迎依頼（`status`: open / assigned / cancelled、担当者・確保した予約 ID） |
+| `ride_requests` | 送迎依頼（`kind`: dropoff（送り）/ pickup（迎え）。以前の依頼にはない、`status`: open / assigned / cancelled、担当者・確保した予約 ID） |
 | `groups` | `line_group_id`（連携した LINE グループ）、`line_group_notifications`、`line_message_style` を追加 |
 | `profiles` | `line_user_id`、`line_notifications`（通知設定）、`line_message_style`（card / text）を追加 |
 
@@ -117,12 +120,13 @@ Firebase Authentication の `sendPasswordResetEmail` を使用します。メー
 
 ## リリースノートの LINE 配信
 
-`src/lib/release-notes.ts` の `RELEASE_NOTES` の先頭に新しいリリースを追加し（`package.json` の `version` もそろえる）、本番デプロイすると、Vercel のデプロイ完了 (GitHub の `deployment_status`) をきっかけに `.github/workflows/line-release-notes.yml` が `/api/line/release-notes` を呼び出し、LINE 連携済みの全ユーザーと連携済みの家族のグループ LINE へ配信します。
+`src/lib/release-notes.ts` の `RELEASE_NOTES` の先頭に新しいリリースを追加し（`package.json` の `version` もそろえ、画像用の短い文言を `infographic` に書く）、本番デプロイすると、Vercel のデプロイ完了 (GitHub の `deployment_status`) をきっかけに `.github/workflows/line-release-notes.yml` が `/api/line/release-notes` を呼び出し、LINE 連携済みの全ユーザーと連携済みの家族のグループ LINE へインフォグラフィック画像を配信します。画像をタップすると拡大でき、下のボタンからアプリを開けます。
 
 バージョンはセマンティックバージョニングで付番します（機能追加 = マイナー、不具合修正 = パッチ）。
 
 - 同じ `version` は Firestore の `release_broadcasts/{version}` で排他し、二重配信しません
-- `POST /api/line/release-notes?dry_run=1` で宛先数と本文だけを確認できます（`Authorization: Bearer <CRON_SECRET>`）
+- 画像は `infographic` の内容からビルド時に生成され、`/release-notes/{version}/image.png` で確認できます（レイアウトは `src/lib/server/release-infographic.tsx`）
+- `POST /api/line/release-notes?dry_run=1` で宛先数と画像の URL・メッセージだけを確認できます（`Authorization: Bearer <CRON_SECRET>`）
 - Actions シークレットの `APP_URL` と `CRON_SECRET` を使用します（リマインドと共通）
 
 ## 開発

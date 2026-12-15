@@ -34,7 +34,7 @@ export async function PUT(request: NextRequest) {
   }
 }
 
-/** 送迎依頼の作成 POST body: { id_token, g?, pickup_at, pickup_place?, destination?, note? } */
+/** 送迎依頼の作成 POST body: { id_token, g?, kind: 'dropoff' | 'pickup', pickup_at, pickup_place?, destination?, note? } */
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => ({}));
@@ -42,6 +42,7 @@ export async function POST(request: NextRequest) {
     const { groupId, profile } = await resolveGroup(lineUserId, body.g || null);
     const ride = await createRide({
       groupId,
+      kind: body.kind,
       pickupAt: new Date(body.pickup_at),
       pickupPlace: body.pickup_place,
       destination: body.destination,
