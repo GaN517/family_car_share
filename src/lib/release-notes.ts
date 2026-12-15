@@ -35,6 +35,38 @@ type LatestReleaseNote = ReleaseNote & { infographic: ReleaseInfographic };
 
 export const RELEASE_NOTES: [LatestReleaseNote, ...ReleaseNote[]] = [
   {
+    version: '1.5.0',
+    date: '2026-12-15',
+    title: '送迎の依頼で「送り」「迎え」を選べるようになりました',
+    items: [
+      '送迎を依頼するときに「送り」か「迎え」を選ぶように（アプリ・LINE の入力画面）',
+      'LINE のトークでは「送迎 迎え 12/20 15:00 駅」「送迎 送り 明日 8時 学校」のように送って依頼（書き忘れても、ボタンで選べます）',
+      '「迎え」を引き受けた担当者が、アプリから迎え場所を変更できるように（予約の行き先にも反映し、家族にお知らせします）',
+      '依頼の取り消しは、依頼した本人だけができるように（担当をやめるときは「辞退」で募集中に戻せます）',
+      '文字を標準的で読みやすいフォント（Noto Sans JP）に変更',
+      'LINE に届く更新のお知らせを、1枚の画像で見やすく',
+    ],
+    infographic: {
+      headline: '送迎の依頼で\n送り・迎えを選択',
+      flow: {
+        heading: '送迎依頼の流れ',
+        steps: [
+          { icon: 'car', title: '送り・迎え\nを選ぶ' },
+          { icon: 'map-pin', title: '日時と場所\nを入力' },
+          { icon: 'calendar-check', title: '担当が決まり\n自動で予約' },
+        ],
+      },
+      highlights: [
+        { icon: 'car', title: '「送り」「迎え」を選べる', detail: '依頼するときに、どちらかを選択' },
+        { icon: 'message', title: 'LINE の文でも依頼できる', detail: '例：送迎 迎え 12/20 15:00 駅' },
+        { icon: 'map-pin', title: '迎え場所を変更できる', detail: '担当者がアプリで変更し、家族に通知' },
+        { icon: 'users', title: '取り消しは依頼した本人だけ', detail: '担当をやめるときは「辞退」で' },
+        { icon: 'type', title: '文字を読みやすいフォントに', detail: '標準的な Noto Sans JP に変更' },
+        { icon: 'bell', title: '更新のお知らせを画像に', detail: 'LINE に1枚の画像でお届け' },
+      ],
+    },
+  },
+  {
     version: '1.4.0',
     date: '2026-12-14',
     title: 'LINE から送迎をもっと簡単に依頼できるようになりました',
